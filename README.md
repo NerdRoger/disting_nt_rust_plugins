@@ -10,6 +10,7 @@ in `NerdRoger/disting_nt_plugins`. Production plugins depend only on the safe AP
 - [`drumlab`](drumlab) groups the drum plugins and their shared code.
   - [`kicklab`](drumlab/kicklab/README.md) is a kick drum with 1–8 layers (default 1) and twelve synthesis models.
   - [`snarelab`](drumlab/snarelab/README.md) is a snare drum with 2–5 layers (default 3), four body models, three wire models, and Rim Shot.
+  - [Hat Lab](drumlab/hatlab/README.md) is a closed and open hi-hat with 2–8 shared layers (default 2), nine synthesis models, and closed-hit choke.
   - [`layered-drums`](drumlab/layered-drums) contains the shared playback, scope, and DSP code.
 - `monosynth`: Rust port of [Expert Sleepers' C++ monosynth example](https://github.com/expertsleepersltd/distingNT_API/blob/main/examples/monosynth.cpp), created as a Rust learning experiment.
 - `distingNT_API`: independent upstream Git submodule, pinned to `1780254aebc3c73b96c351a7b12c325d1f983402`.
@@ -35,7 +36,7 @@ cargo fmt --all -- --check
 ```
 
 Build outputs are `plugins/wavesmith.o`, `plugins/rust-window-comparator.o`,
-`plugins/rusttest.o` (the monosynth), `plugins/kicklab.o`, and `plugins/snarelab.o`. Cargo intermediates
+`plugins/rusttest.o` (the monosynth), `plugins/kicklab.o`, `plugins/snarelab.o`, and `plugins/hatlab.o`. Cargo intermediates
 live in ignored `target/`. KickLab and SnareLab require API-v15-capable firmware for
 background rendering. The other plugins require API-v14-capable firmware.
 
@@ -72,6 +73,7 @@ Builds follow the same plugin-specific tag convention as the C++ repository:
 | Wavesmith | `wavesmith/v*` | `wavesmith/v0.1.0` |
 | KickLab | `kicklab/v*` | `kicklab/v0.1.0` |
 | SnareLab | `snarelab/v*` | `snarelab/v0.1.0` |
+| Hat Lab | `hatlab/v*` | `hatlab/v0.1.0` |
 
 Push the desired version tag to GitHub to build that plugin. Ordinary branch
 pushes and pull requests do not trigger builds. Each plugin's workflow also

@@ -1,0 +1,19 @@
+name: Hat Lab Build
+
+on:
+  push:
+    tags:
+      - 'hatlab/v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  build:
+    uses: ./.github/workflows/rust-plugins.yml
+    with:
+      plugin_name: Hat Lab
+      artifact_file: hatlab.o
+      artifact_base_name: hatlab

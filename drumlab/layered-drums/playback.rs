@@ -30,6 +30,23 @@ pub(crate) fn output_buffer_count(specification: &Specification, count: i32) -> 
 
 const VOICES: usize = 8;
 pub const OUTPUT_VOLTS: f32 = 5.0;
+pub(crate) const TRIGGER_VOLTS: f32 = 1.0;
+pub(crate) const REARM_VOLTS: f32 = 0.3;
+
+#[inline]
+pub(crate) fn gate_edge(voltage: f32, high: &mut bool, rearm: f32) -> bool {
+    if voltage >= TRIGGER_VOLTS {
+        let rising = !*high;
+        *high = true;
+        rising
+    } else {
+        if voltage <= rearm {
+            *high = false;
+        }
+        false
+    }
+}
+
 const BUFFER_WINDOW_SECONDS: u32 = 5;
 const WAIT_BUCKETS_PER_SECOND: u32 = 20;
 // Retain the current partial bucket so a wait is never dropped early.
@@ -95,11 +112,15 @@ impl<const OCCUPANCY_COUNTS: usize> BufferUsage<OCCUPANCY_COUNTS> {
 
     pub fn next_render_slot(&mut self, player: &Player, output_buffers: usize) -> Option<usize> {
         let slot = player.free_buffer(output_buffers);
-        if slot.is_none() && !self.waiting_for_buffer {
+        self.observe_render_slot(slot.is_some());
+        slot
+    }
+
+    pub fn observe_render_slot(&mut self, available: bool) {
+        if !available && !self.waiting_for_buffer {
             self.record_wait();
         }
-        self.waiting_for_buffer = slot.is_none();
-        slot
+        self.waiting_for_buffer = !available;
     }
 
     fn record_wait(&mut self) {
@@ -273,13 +294,10 @@ impl Player {
                 .and_then(|index| buses.get(index + frame))
                 .copied()
                 .unwrap_or(0.0);
-            if voltage >= 1.0 && !self.high {
+            if gate_edge(voltage, &mut self.high, REARM_VOLTS) {
                 self.mix(buffers, buses, output, start..frame, replace, diagnostics);
                 start = frame;
                 self.trigger();
-                self.high = true;
-            } else if voltage <= 0.1 {
-                self.high = false;
             }
         }
         self.mix(buffers, buses, output, start..frames, replace, diagnostics);
@@ -359,6 +377,20 @@ mod tests {
     use super::*;
 
     const TEST_POOL_SIZE: usize = 6;
+
+    #[test]
+    fn trigger_rearms_on_the_measured_low_without_repeating_held_gates() {
+        let mut high = false;
+        assert!(gate_edge(1.0, &mut high, REARM_VOLTS));
+        assert!(!gate_edge(0.31, &mut high, REARM_VOLTS));
+        assert!(!gate_edge(5.514, &mut high, REARM_VOLTS));
+        assert!(!gate_edge(0.111, &mut high, REARM_VOLTS));
+        assert!(!gate_edge(0.999, &mut high, REARM_VOLTS));
+        assert!(gate_edge(5.514, &mut high, REARM_VOLTS));
+        assert!(!gate_edge(5.514, &mut high, REARM_VOLTS));
+        assert!(!gate_edge(0.3, &mut high, REARM_VOLTS));
+        assert!(gate_edge(1.0, &mut high, REARM_VOLTS));
+    }
 
     #[test]
     fn smaller_plugin_can_choose_its_own_buffer_limits_and_default() {

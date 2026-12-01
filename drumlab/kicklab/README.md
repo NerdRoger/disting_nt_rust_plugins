@@ -16,7 +16,7 @@ Every trigger plays the combined sound.
    layer and use **Level**, **Solo**, and **Mute** to hear how it fits.
 
 A rising edge at 1 V starts a hit. A held gate plays one hit and rearms when the
-signal falls to 0.1 V or below.
+signal falls to 0.3 V or below.
 
 ## Specifications
 
