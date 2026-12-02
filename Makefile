@@ -4,7 +4,7 @@ API_SOURCES := $(wildcard distingnt-api/src/*.rs distingnt-api/src/api/*.rs dist
 .DELETE_ON_ERROR:
 
 DRUM_SOURCES := $(wildcard drumlab/layered-drums/*.rs)
-all: $(OUTPUT) plugins/rust-window-comparator.o plugins/wavesmith.o plugins/kicklab.o plugins/snarelab.o plugins/hatlab.o
+all: $(OUTPUT) plugins/rust-window-comparator.o plugins/wavesmith.o plugins/kicklab.o plugins/snarelab.o plugins/hatlab.o plugins/claplab.o
 
 plugins/kicklab.o: Makefile tools/check_plugin.py Cargo.toml .cargo/config.toml drumlab/kicklab/Cargo.toml $(wildcard drumlab/kicklab/src/*.rs) $(DRUM_SOURCES) distingnt-sys/build.rs $(API_SOURCES)
 	@mkdir -p $(dir $@)
@@ -22,6 +22,12 @@ plugins/hatlab.o: Makefile tools/check_plugin.py Cargo.toml .cargo/config.toml d
 	@mkdir -p $(dir $@)
 	cargo build -p hatlab --target $(RUST_TARGET) --profile plugin
 	python3 distingnt-sys/tools/link_plugin.py target/$(RUST_TARGET)/plugin/libhatlab.a $@ --dram-callees
+	python3 tools/check_plugin.py $@
+
+plugins/claplab.o: Makefile tools/check_plugin.py Cargo.toml .cargo/config.toml drumlab/claplab/Cargo.toml $(wildcard drumlab/claplab/src/*.rs) $(DRUM_SOURCES) distingnt-sys/build.rs $(API_SOURCES)
+	@mkdir -p $(dir $@)
+	cargo build -p claplab --target $(RUST_TARGET) --profile plugin
+	python3 distingnt-sys/tools/link_plugin.py target/$(RUST_TARGET)/plugin/libclaplab.a $@ --dram-callees
 	python3 tools/check_plugin.py $@
 
 .PHONY: hatlab-profile
@@ -69,7 +75,7 @@ $(OUTPUT): Makefile tools/check_plugin.py Cargo.toml .cargo/config.toml distingn
 	python3 tools/check_plugin.py $@
 
 clean:
-	rm -f $(OUTPUT) plugins/rust-window-comparator.o plugins/wavesmith.o plugins/wavesmith-profile.o plugins/kicklab.o plugins/profile/kicklab.o plugins/snarelab.o plugins/hatlab.o
+	rm -f $(OUTPUT) plugins/rust-window-comparator.o plugins/wavesmith.o plugins/wavesmith-profile.o plugins/kicklab.o plugins/profile/kicklab.o plugins/snarelab.o plugins/hatlab.o plugins/claplab.o
 	rm -f plugins/profile/hatlab.o
 	rm -rf target
 
@@ -93,6 +99,7 @@ test:
 	cargo test -p kicklab --lib --features profiling
 	cargo test -p snarelab --lib
 	cargo test -p hatlab --lib
+	cargo test -p claplab --lib
 	cargo test -p distingnt-sys --lib
 	cargo test -p distingnt-api --lib
 	cargo test -p distingnt-api --doc

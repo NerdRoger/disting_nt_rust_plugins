@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "claplab"
+version = "0.1.0"
+dependencies = [
+ "distingnt-api",
+ "distingnt-sys",
+]
+
+[[package]]
 name = "distingnt-api"
 version = "0.1.0"
 dependencies = [
