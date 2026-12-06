@@ -54,6 +54,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tomlab"
+version = "0.1.0"
+dependencies = [
+ "distingnt-api",
+ "distingnt-sys",
+]
+
+[[package]]
 name = "wavesmith"
 version = "0.1.0"
 dependencies = [

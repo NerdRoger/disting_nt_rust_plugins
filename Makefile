@@ -4,7 +4,7 @@ API_SOURCES := $(wildcard distingnt-api/src/*.rs distingnt-api/src/api/*.rs dist
 .DELETE_ON_ERROR:
 
 DRUM_SOURCES := $(wildcard drumlab/layered-drums/*.rs)
-all: $(OUTPUT) plugins/rust-window-comparator.o plugins/wavesmith.o plugins/kicklab.o plugins/snarelab.o plugins/hatlab.o plugins/claplab.o
+all: $(OUTPUT) plugins/rust-window-comparator.o plugins/wavesmith.o plugins/kicklab.o plugins/snarelab.o plugins/hatlab.o plugins/claplab.o plugins/tomlab.o
 
 plugins/kicklab.o: Makefile tools/check_plugin.py Cargo.toml .cargo/config.toml drumlab/kicklab/Cargo.toml $(wildcard drumlab/kicklab/src/*.rs) $(DRUM_SOURCES) distingnt-sys/build.rs $(API_SOURCES)
 	@mkdir -p $(dir $@)
@@ -28,6 +28,12 @@ plugins/claplab.o: Makefile tools/check_plugin.py Cargo.toml .cargo/config.toml 
 	@mkdir -p $(dir $@)
 	cargo build -p claplab --target $(RUST_TARGET) --profile plugin
 	python3 distingnt-sys/tools/link_plugin.py target/$(RUST_TARGET)/plugin/libclaplab.a $@ --dram-callees
+	python3 tools/check_plugin.py $@
+
+plugins/tomlab.o: Makefile tools/check_plugin.py Cargo.toml .cargo/config.toml drumlab/tomlab/Cargo.toml $(wildcard drumlab/tomlab/src/*.rs) $(DRUM_SOURCES) distingnt-sys/build.rs $(API_SOURCES)
+	@mkdir -p $(dir $@)
+	cargo build -p tomlab --target $(RUST_TARGET) --profile plugin
+	python3 distingnt-sys/tools/link_plugin.py target/$(RUST_TARGET)/plugin/libtomlab.a $@ --dram-callees
 	python3 tools/check_plugin.py $@
 
 .PHONY: hatlab-profile
@@ -75,7 +81,7 @@ $(OUTPUT): Makefile tools/check_plugin.py Cargo.toml .cargo/config.toml distingn
 	python3 tools/check_plugin.py $@
 
 clean:
-	rm -f $(OUTPUT) plugins/rust-window-comparator.o plugins/wavesmith.o plugins/wavesmith-profile.o plugins/kicklab.o plugins/profile/kicklab.o plugins/snarelab.o plugins/hatlab.o plugins/claplab.o
+	rm -f $(OUTPUT) plugins/rust-window-comparator.o plugins/wavesmith.o plugins/wavesmith-profile.o plugins/kicklab.o plugins/profile/kicklab.o plugins/snarelab.o plugins/hatlab.o plugins/claplab.o plugins/tomlab.o
 	rm -f plugins/profile/hatlab.o
 	rm -rf target
 
@@ -100,6 +106,7 @@ test:
 	cargo test -p snarelab --lib
 	cargo test -p hatlab --lib
 	cargo test -p claplab --lib
+	cargo test -p tomlab --lib
 	cargo test -p distingnt-sys --lib
 	cargo test -p distingnt-api --lib
 	cargo test -p distingnt-api --doc

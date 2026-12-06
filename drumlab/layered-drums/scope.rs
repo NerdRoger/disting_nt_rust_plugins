@@ -101,11 +101,18 @@ impl Scope {
         canvas.shape(Shape::Line, LEFT, BOTTOM, RIGHT, BOTTOM, LIMIT_COLOUR);
         // Batch identical adjacent slices, especially the flat tail.
         let mut left = LEFT;
-        for run in self.columns.chunk_by(|a, b| a == b) {
-            let Some(&[max, min]) = run.first() else {
-                continue;
-            };
-            let right = left + run.len() as i32 - 1;
+        let mut columns = self.columns.as_slice();
+        while let Some((&[max, min], tail)) = columns.split_first() {
+            let mut remaining = tail;
+            let mut right = left;
+            while let Some((column, tail)) = remaining.split_first() {
+                if *column != [max, min] {
+                    break;
+                }
+                remaining = tail;
+                right += 1;
+            }
+            columns = remaining;
             let mut top = CENTRE - i32::from(max);
             let mut bottom = CENTRE - i32::from(min);
             if bottom - top >= 2 {

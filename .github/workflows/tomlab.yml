@@ -1,0 +1,19 @@
+name: Tom Lab Build
+
+on:
+  push:
+    tags:
+      - 'tomlab/v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  build:
+    uses: ./.github/workflows/rust-plugins.yml
+    with:
+      plugin_name: Tom Lab
+      artifact_file: tomlab.o
+      artifact_base_name: tomlab
