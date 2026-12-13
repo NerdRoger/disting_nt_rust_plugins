@@ -10,6 +10,8 @@ mod layer_page;
 mod lookup;
 #[path = "../../layered-drums/playback.rs"]
 mod playback;
+#[path = "../../layered-drums/preset.rs"]
+mod preset;
 #[path = "../../layered-drums/random.rs"]
 mod random;
 mod render;
@@ -24,11 +26,13 @@ use distingnt_api::{
         audio::bus_index,
         background::DramBuffers,
         drawing::Canvas,
+        json::{JsonReader, JsonWriter},
         metadata::{Definition, Name},
         parameters::{scaled_value, Audio, ReadOnly, Ui},
         plugin::{
-            Configuration, Context, Metadata, Plugin, RegionInitializer, SharedResources,
-            SharedStaticDram, Specification, StaticDramView, StaticMemory, StaticRequirements,
+            Configuration, Context, Metadata, ParameterPreset, Plugin, RegionInitializer,
+            SharedResources, SharedStaticDram, Specification, StaticDramView, StaticMemory,
+            StaticRequirements,
         },
         state_memory::Sram,
     },
@@ -40,6 +44,7 @@ use layer_page::{
     LAYER_RANDOMIZE, LAYER_SOLO,
 };
 use playback::Player;
+use preset::ParameterSetup;
 use random::random_value;
 use scope::Scope;
 
@@ -408,13 +413,6 @@ impl RenderWork {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ParameterSetup {
-    New,
-    Restoring,
-    Ready,
-}
-
 #[derive(Clone, Copy)]
 struct State {
     layers: usize,
@@ -541,7 +539,6 @@ fn update_model_controls(context: &mut Callback<'_, Audio>, layer: usize, restor
 }
 
 fn restore_model_controls(context: &mut Callback<'_, Audio>) {
-    // The host has populated its value array before notifying the plugin.
     // Ignore nested notifications while publishing the restored definitions.
     context.state_mut().parameter_setup = ParameterSetup::Restoring;
     for layer in 0..context.state().layers {
@@ -654,15 +651,8 @@ fn randomize_layers(context: &mut Callback<'_, Audio>) {
 }
 
 fn handle_parameter_change(context: &mut Callback<'_, Audio>, parameter: i32) {
-    match context.state().parameter_setup {
-        ParameterSetup::New => {
-            if context.read_parameters().value(TRIGGER).is_some() {
-                restore_model_controls(context);
-            }
-            return;
-        }
-        ParameterSetup::Restoring => return,
-        ParameterSetup::Ready => {}
+    if context.state().parameter_setup != ParameterSetup::Ready {
+        return;
     }
 
     if parameter == RANDOMIZE_LAYERS as i32 {
@@ -783,6 +773,8 @@ impl Plugin for SnareLab {
     const DESCRIPTION: &'static CStr = c"Layered snare drum";
     const TAGS: u32 = TAG_INSTRUMENT;
     const PARAMETER_TEXT: bool = true;
+    const PARAMETER_PRESETS: bool = true;
+    const SERIALIZATION_IN_DRAM: bool = true;
     const AUDIO_WORKER_STACK_SIZE: u32 = 2048;
     const INITIALIZATION_IN_DRAM: bool = true;
     const DRAWING_IN_DRAM: bool = true;
@@ -848,7 +840,7 @@ impl Plugin for SnareLab {
             State {
                 layers: layer_count(specs)?,
                 rate: rate,
-                parameter_setup: ParameterSetup::New,
+                parameter_setup: ParameterSetup::AwaitingAudio,
                 dirty: true,
                 randomizing: 0,
                 output_buffers: output_buffer_count(specs)? as u8,
@@ -973,6 +965,20 @@ impl Plugin for SnareLab {
         Some(())
     }
 
+    fn serialise_parameters(
+        context: &mut Callback<'_, ParameterPreset>,
+        writer: &mut JsonWriter<'_>,
+    ) {
+        preset::serialise(context, writer, Some(MAX_LAYERS));
+    }
+
+    fn deserialise_parameters(
+        context: &mut Callback<'_, ParameterPreset>,
+        reader: &mut JsonReader<'_>,
+    ) -> bool {
+        preset::deserialise(context, reader, Some(MAX_LAYERS))
+    }
+
     fn parameter_string(
         context: &mut Callback<'_, ReadOnly>,
         parameter: i32,
@@ -1039,7 +1045,11 @@ impl Plugin for SnareLab {
     }
 
     fn step(context: &mut Callback<'_, Audio>, buses: &mut [f32], frames: usize) {
-        process_render(context);
+        match context.state().parameter_setup {
+            ParameterSetup::AwaitingAudio => restore_model_controls(context),
+            ParameterSetup::Ready => process_render(context),
+            ParameterSetup::Restoring => {}
+        }
         let parameters = context.read_parameters();
         let trigger = parameters.value(TRIGGER).and_then(bus_index);
         let output = parameters.value(OUTPUT).and_then(bus_index);

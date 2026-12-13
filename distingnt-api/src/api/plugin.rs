@@ -1058,6 +1058,8 @@ impl<S: Copy, V: Copy, M: StateMemory<S>, E: ExtraRegionLayout>
 {
     /// Borrow the current slot for parameter preset I/O. The exclusive context
     /// borrow prevents references into the plugin from spanning host reentry.
+    // Inherit callback placement without a separate, long generic section name.
+    #[inline(always)]
     pub fn preset_parameters(&mut self) -> Option<PresetParameters<'_>> {
         let index = self.algorithm_index()?;
         let mut slot = NtSlot::EMPTY;

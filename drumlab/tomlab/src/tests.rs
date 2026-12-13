@@ -1,6 +1,9 @@
 //! Native host fixture for the registration, metadata, and render handoff.
 extern crate std;
 
+#[path = "../../layered-drums/preset_test_host.rs"]
+mod preset_test_host;
+
 use super::*;
 use core::{cell::Cell, ptr};
 use distingnt_sys::{
@@ -152,7 +155,7 @@ struct Host {
 impl Host {
     fn new(layers: i32) -> Self {
         let host = Self::uninitialized(layers);
-        host.notify(TRIGGER);
+        host.start_audio();
         host
     }
 
@@ -205,6 +208,12 @@ impl Host {
     fn set(&mut self, parameter: usize, value: i16) {
         self.values[parameter] = value;
         self.notify(parameter);
+    }
+
+    fn start_audio(&self) {
+        let mut buses = [0.0; 4 * LAST_BUS];
+        unsafe { factory().step.unwrap()(self.base, buses.as_mut_ptr(), 1) };
+        assert!(WORK.with(Cell::get).is_none());
     }
 
     fn notify(&self, parameter: usize) {
@@ -288,7 +297,7 @@ fn factory_layers_and_ordinals_follow_the_configured_count() {
     for count in 1..=6 {
         for buffers in [2, 6, 10] {
             let host = Host::with_specs([count, buffers]);
-            host.notify(TRIGGER);
+            host.start_audio();
             assert_eq!(
                 &host.values[..GLOBALS],
                 &[1, 13, 1, 0, CUTOFF_OFF, 0, -41, 0]
@@ -372,7 +381,7 @@ fn respecification_preserves_restored_values_and_clears_stale_actions() {
     values[model_index(0) + LAYER_RANDOMIZE] = 1;
     let mut larger = Host::uninitialized(6);
     larger.values[..values.len()].copy_from_slice(&values);
-    larger.notify(TRIGGER);
+    larger.start_audio();
     assert_eq!(larger.values[RANDOMIZE_LAYERS], 0);
     assert_eq!(larger.values[model_index(0) + LAYER_RANDOMIZE], 0);
     assert_eq!(larger.values[control_index(0, 4)], -35);
@@ -663,4 +672,9 @@ fn longest_delay_loop_fits_preallocated_scratch_at_every_sample_rate() {
             .any(|&value| value.abs() > 0.00001));
         assert_eq!(samples.last(), Some(&0.0));
     }
+}
+
+#[test]
+fn grouped_parameter_presets_round_trip_alongside_flat_presets() {
+    preset_test_host::check_round_trip(|| Host::uninitialized(3), 3, false);
 }

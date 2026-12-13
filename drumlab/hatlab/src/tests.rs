@@ -1,6 +1,9 @@
 //! Native firmware fixture for metadata, background rendering and audio playback.
 extern crate std;
 
+#[path = "../../layered-drums/preset_test_host.rs"]
+mod preset_test_host;
+
 use super::*;
 use core::{cell::Cell, ptr};
 use distingnt_sys::{
@@ -192,6 +195,15 @@ impl Host {
         }
     }
 
+    fn start_audio(&self) {
+        // These tests start the render queue separately from parameter setup.
+        let accept = ACCEPT_WORK.with(|flag| flag.replace(false));
+        let mut buses = [0.0; 4 * LAST_BUS];
+        unsafe { factory().step.unwrap()(self.base, buses.as_mut_ptr(), 1) };
+        ACCEPT_WORK.with(|flag| flag.set(accept));
+        assert!(WORK.with(Cell::get).is_none());
+    }
+
     fn notify(&self, parameter: usize) {
         unsafe { factory().parameter_changed.unwrap()(self.base, parameter as i32) };
     }
@@ -300,7 +312,7 @@ fn new_instances_match_the_captured_patch_and_keep_routing_defaults() {
     assert!(HatLab::configuration(&[1, 6]).is_none());
     for layers in [2, 3, 8] {
         let host = Host::new([layers, 6]);
-        host.notify(CLOSED_TRIGGER);
+        host.start_audio();
         assert_eq!(host.page(0).0, c"Hat Lab");
         assert_eq!(&host.values[..GLOBALS], &[1, 2, 13, 1, 0, 29, 115, 500, 0]);
         assert_eq!(
@@ -339,7 +351,7 @@ fn specifications_keep_ordinals_and_layer_pages_expand_after_restore() {
             host.values[model + LAYER_FIRST_CONTROL] = 10430;
             host.values[model + LAYER_RANDOMIZE] = 1;
             host.values[RANDOMIZE_LAYERS] = 1;
-            host.notify(CLOSED_TRIGGER);
+            host.start_audio();
             assert_eq!(host.values[model], Model::Pink as i16);
             assert_eq!(host.values[model + LAYER_FIRST_CONTROL], 10430);
             assert_eq!(host.values[model + LAYER_RANDOMIZE], 0);
@@ -366,7 +378,7 @@ fn specifications_keep_ordinals_and_layer_pages_expand_after_restore() {
 #[test]
 fn rendering_retries_and_keeps_each_articulation_cache_independent() {
     let mut host = Host::new([2, 2]);
-    host.notify(CLOSED_TRIGGER);
+    host.start_audio();
     SLICE_TICK.with(|tick| tick.set(600_000));
     ACCEPT_WORK.with(|accept| accept.set(false));
     host.step(&[], &[]);
@@ -577,7 +589,7 @@ fn all_models_render_finite_tapered_waves_with_the_new_duration_limit() {
 #[test]
 fn randomize_resets_once_and_keeps_the_primary_metal_and_noise_roles() {
     let mut host = Host::new([8, 2]);
-    host.notify(CLOSED_TRIGGER);
+    host.start_audio();
     let layer_action = layer_base(0) + LAYER_RANDOMIZE;
     let level = host.values[layer_base(0) + LAYER_LEVEL];
     let model = host.values[layer_base(0)];
@@ -601,4 +613,9 @@ fn randomize_resets_once_and_keeps_the_primary_metal_and_noise_roles() {
     assert!(Model::NOISES.contains(&Model::from_value(host.values[layer_base(1)])));
     assert_eq!(host.values[layer_base(1) + LAYER_SOLO], 0);
     assert_eq!(host.values[layer_base(2) + LAYER_MUTE], 0);
+}
+
+#[test]
+fn grouped_parameter_presets_round_trip_alongside_flat_presets() {
+    preset_test_host::check_round_trip(|| Host::new([2, 2]), 2, false);
 }

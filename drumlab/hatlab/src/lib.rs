@@ -14,6 +14,8 @@ mod models;
 #[path = "../../layered-drums/playback.rs"]
 mod playback;
 mod player;
+#[path = "../../layered-drums/preset.rs"]
+mod preset;
 mod profile;
 #[path = "../../layered-drums/random.rs"]
 mod random;
@@ -31,11 +33,12 @@ use distingnt_api::{
         audio::bus_index,
         background::DramBuffers,
         drawing::Canvas,
+        json::{JsonReader, JsonWriter},
         metadata::{Definition, Name},
         parameters::{Audio, ReadOnly, Ui},
         plugin::{
-            Configuration, Context, Metadata, Plugin, RegionInitializer, SharedResources,
-            Specification,
+            Configuration, Context, Metadata, ParameterPreset, Plugin, RegionInitializer,
+            SharedResources, Specification,
         },
         state_memory::Sram,
     },
@@ -48,6 +51,7 @@ use layer_page::{
 };
 use models::{Model, CONTROLS, MODEL_NAMES};
 use player::Player;
+use preset::ParameterSetup;
 use random::random_value;
 use render::{Job, RenderWork, Status};
 use scope::Scope;
@@ -133,13 +137,6 @@ impl Articulation {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ParameterSetup {
-    New,
-    Restoring,
-    Ready,
-}
-
 #[derive(Clone, Copy)]
 struct Pending {
     art: Articulation,
@@ -151,7 +148,7 @@ struct State {
     layers: usize,
     models: [Model; MAX_LAYERS],
     rate: u32,
-    setup: ParameterSetup,
+    parameter_setup: ParameterSetup,
     dirty: u8,
     randomizing: u16,
     output_buffers: usize,
@@ -238,7 +235,7 @@ fn update_model_controls(context: &mut Callback<'_, Audio>, layer: usize, restor
 }
 
 fn restore_model_controls(context: &mut Callback<'_, Audio>) {
-    context.state_mut().setup = ParameterSetup::Restoring;
+    context.state_mut().parameter_setup = ParameterSetup::Restoring;
     for layer in 0..context.state().layers {
         update_model_controls(context, layer, true);
         let action = layer_base(layer) + LAYER_RANDOMIZE;
@@ -250,7 +247,7 @@ fn restore_model_controls(context: &mut Callback<'_, Audio>) {
         context.parameters().set(RANDOMIZE_LAYERS, 0);
     }
     let state = context.state_mut();
-    state.setup = ParameterSetup::Ready;
+    state.parameter_setup = ParameterSetup::Ready;
     state.dirty = Articulation::BOTH;
 }
 
@@ -356,15 +353,8 @@ fn apply_randomization(context: &mut Callback<'_, Audio>, layer: Option<usize>) 
 }
 
 fn handle_parameter_change(context: &mut Callback<'_, Audio>, parameter: i32) {
-    match context.state().setup {
-        ParameterSetup::New => {
-            if context.read_parameters().value(CLOSED_TRIGGER).is_some() {
-                restore_model_controls(context);
-            }
-            return;
-        }
-        ParameterSetup::Restoring => return,
-        ParameterSetup::Ready => {}
+    if context.state().parameter_setup != ParameterSetup::Ready {
+        return;
     }
     if parameter == RANDOMIZE_LAYERS as i32 {
         apply_randomization(context, None);
@@ -474,7 +464,7 @@ fn process_render(context: &mut Callback<'_, Audio>) {
         }
     }
     let state = context.state();
-    if state.setup != ParameterSetup::Ready || state.dirty == 0 {
+    if state.parameter_setup != ParameterSetup::Ready || state.dirty == 0 {
         return;
     }
     let occupied = state.player.occupied(None);
@@ -560,6 +550,8 @@ impl Plugin for HatLab {
     const INITIALIZATION_IN_DRAM: bool = true;
     const DRAWING_IN_DRAM: bool = true;
     const PARAMETER_TEXT: bool = true;
+    const PARAMETER_PRESETS: bool = true;
+    const SERIALIZATION_IN_DRAM: bool = true;
     const SPECIFICATIONS: &'static [Specification] = &[
         Specification {
             name: c"Max Layers",
@@ -622,7 +614,7 @@ impl Plugin for HatLab {
             State {
                 layers: layers,
                 rate: rate,
-                setup: ParameterSetup::New,
+                parameter_setup: ParameterSetup::AwaitingAudio,
                 dirty: Articulation::BOTH,
                 randomizing: 0,
                 output_buffers: versions,
@@ -745,6 +737,20 @@ impl Plugin for HatLab {
         Some(())
     }
 
+    fn serialise_parameters(
+        context: &mut Callback<'_, ParameterPreset>,
+        writer: &mut JsonWriter<'_>,
+    ) {
+        preset::serialise(context, writer, None);
+    }
+
+    fn deserialise_parameters(
+        context: &mut Callback<'_, ParameterPreset>,
+        reader: &mut JsonReader<'_>,
+    ) -> bool {
+        preset::deserialise(context, reader, None)
+    }
+
     fn parameter_string(
         context: &mut Callback<'_, ReadOnly>,
         parameter: i32,
@@ -803,9 +809,7 @@ impl Plugin for HatLab {
     fn step(context: &mut Callback<'_, Audio>, buses: &mut [f32], frames: usize) {
         #[cfg(feature = "profiling")]
         let started = distingnt_api::api::cpu_cycle_count();
-        if context.state().setup == ParameterSetup::New
-            && context.read_parameters().value(CLOSED_TRIGGER).is_some()
-        {
+        if context.state().parameter_setup == ParameterSetup::AwaitingAudio {
             restore_model_controls(context);
         }
         process_render(context);

@@ -1,6 +1,12 @@
 //! Native host fixture for the registration, metadata, and render handoff.
 extern crate std;
 
+#[path = "../../layered-drums/preset_test_host.rs"]
+mod preset_test_host;
+
+#[path = "preset_tests.rs"]
+mod preset_tests;
+
 use super::*;
 use core::{cell::Cell, ptr};
 use distingnt_sys::{
@@ -224,7 +230,7 @@ struct Host {
 impl Host {
     fn new(layers: i32) -> Self {
         let host = Self::uninitialized(layers);
-        host.notify(TRIGGER);
+        host.start_audio();
         host
     }
 
@@ -284,6 +290,12 @@ impl Host {
 
     fn notify(&self, parameter: usize) {
         unsafe { factory().parameter_changed.unwrap()(self.base, parameter as i32) };
+    }
+
+    fn start_audio(&self) {
+        let mut buses = [0.0; 4 * LAST_BUS];
+        unsafe { factory().step.unwrap()(self.base, buses.as_mut_ptr(), 1) };
+        assert!(WORK.with(Cell::get).is_none());
     }
 
     fn page(&self, page: usize) -> (u8, u8, Vec<u8>) {
@@ -360,7 +372,7 @@ fn output_buffer_specification_sets_pool_size_without_changing_parameter_pages()
         MAX_OUTPUT_BUFFERS,
     ] {
         let mut host = Host::with_specs([MAX_LAYERS as i32, count as i32]);
-        host.notify(TRIGGER);
+        host.start_audio();
         host.set(model_index(last_layer), 1);
         let pages: Vec<_> = (0..=MAX_LAYERS).map(|page| host.page(page)).collect();
         if let Some(reference) = &reference_pages {
@@ -379,7 +391,7 @@ fn output_buffer_specification_sets_pool_size_without_changing_parameter_pages()
 #[test]
 fn two_output_buffers_wait_for_a_playing_tail_before_reusing_its_slot() {
     let mut host = Host::with_specs([1, 2]);
-    host.notify(TRIGGER);
+    host.start_audio();
     let level = model_index(0) + LAYER_LEVEL;
     host.set(model_index(0) + LAYER_FIRST_CONTROL + 1, 45);
     host.step([0.0; 4]);
@@ -445,7 +457,7 @@ fn a_new_instance_starts_with_the_captured_pitch_sweep_patch_on_layer_one() {
 }
 
 #[test]
-fn model_controls_refresh_on_notification_and_preserve_restored_values() {
+fn model_controls_refresh_on_audio_start_and_preserve_restored_values() {
     let mut host = Host::uninitialized(2);
     let first = model_index(0);
     let second = model_index(1);
@@ -463,7 +475,7 @@ fn model_controls_refresh_on_notification_and_preserve_restored_values() {
     assert_eq!(unsafe { CStr::from_ptr(name.as_ptr()) }, c"Bit Logic");
     assert_eq!(host.values[first], 1);
     assert!(WORK.with(Cell::get).is_none());
-    host.step([0.0; 4]);
+    host.notify(TRIGGER);
     assert!(WORK.with(Cell::get).is_none());
     host.values[first] = 3;
     host.values[first + LAYER_FIRST_CONTROL + 5] = 415; // Outside the Pitch Sweep slot's range.
@@ -471,7 +483,7 @@ fn model_controls_refresh_on_notification_and_preserve_restored_values() {
     host.values[first + LAYER_LEVEL] = 72;
     host.values[first + LAYER_SOLO] = 1;
     host.values[first + LAYER_MUTE] = 1;
-    host.notify(first);
+    host.start_audio();
     assert_eq!(host.values[first + LAYER_FIRST_CONTROL + 5], 415);
     assert_eq!(host.values[first + LAYER_FIRST_CONTROL + 8], 2);
     assert_eq!(
@@ -604,7 +616,7 @@ fn confirmed_randomize_runs_once_and_rearms_after_reset() {
     host.values[base + LAYER_MUTE] = 1;
     host.values[action] = 1;
     let original = host.values.clone();
-    host.notify(action);
+    host.start_audio();
     assert_eq!(host.values[action], 0);
     host.step([0.0; 4]);
     host.complete();
@@ -679,7 +691,7 @@ fn confirmed_global_randomize_selects_models_and_clears_layer_switches() {
     );
 
     host.values[action] = 1;
-    host.notify(action);
+    host.start_audio();
     assert_eq!(host.values[action], 0);
     assert_eq!(host.values[model_index(0)], 1);
 
@@ -938,7 +950,7 @@ fn grain_cloud_fits_the_existing_layer_page_and_restores_its_values() {
     );
     host.values[model] = 4;
     host.values[density_envelope] = -25;
-    host.notify(model);
+    host.start_audio();
     assert_eq!(host.values[density_envelope], -25);
     let mut name = [0; PARAMETER_STRING_SIZE];
     unsafe {
@@ -1108,7 +1120,7 @@ fn one_second_cap_fades_and_finishes_all_models_and_the_filter_tail() {
         host.values[model_index(0)] = model;
         host.values[model_index(0) + LAYER_FIRST_CONTROL + 1] = decay;
         host.values[CUTOFF] = cutoff;
-        host.notify(model_index(0));
+        host.start_audio();
         host.step([0.0; 4]);
         let decay_index = model_index(0) + LAYER_FIRST_CONTROL + 1;
         assert_eq!(host.values[decay_index], decay.min(1000));
@@ -1388,4 +1400,9 @@ fn synthesis_runs_only_for_layers_with_changed_patches() {
         assert!(total(5) >= 39);
         assert!(total(6) >= 26);
     });
+}
+
+#[test]
+fn grouped_parameter_presets_round_trip_alongside_flat_presets() {
+    preset_test_host::check_round_trip(|| Host::uninitialized(2), 2, false);
 }

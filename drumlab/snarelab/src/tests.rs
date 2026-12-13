@@ -1,6 +1,9 @@
 //! Native host fixture for the registration, metadata, and render handoff.
 extern crate std;
 
+#[path = "../../layered-drums/preset_test_host.rs"]
+mod preset_test_host;
+
 use super::*;
 use core::{cell::Cell, ptr};
 use distingnt_sys::{
@@ -182,7 +185,7 @@ struct Host {
 impl Host {
     fn new(layers: i32) -> Self {
         let host = Self::uninitialized(layers);
-        host.notify(TRIGGER);
+        host.start_audio();
         host
     }
 
@@ -249,6 +252,12 @@ impl Host {
     fn set(&mut self, parameter: usize, value: i16) {
         self.values[parameter] = value;
         self.notify(parameter);
+    }
+
+    fn start_audio(&self) {
+        let mut buses = [0.0; 4 * LAST_BUS];
+        unsafe { factory().step.unwrap()(self.base, buses.as_mut_ptr(), 1) };
+        assert!(WORK.with(Cell::get).is_none());
     }
 
     fn notify(&self, parameter: usize) {
@@ -378,7 +387,7 @@ fn metadata_keeps_layer_ordinals_across_specifications_and_restores_models() {
             host.values[second] = Model::Rim as i16;
             host.values[second + LAYER_FIRST_CONTROL] = 2345;
             host.values[RANDOMIZE_LAYERS] = 1;
-            host.notify(TRIGGER);
+            host.start_audio();
             assert_eq!(host.values[RANDOMIZE_LAYERS], 0);
             assert_eq!(host.values[second + LAYER_FIRST_CONTROL], 2345);
             assert_eq!(host.page_name(2), c"2-Rim Shot");
@@ -578,5 +587,46 @@ fn punch_layers_are_summed_before_shaping_and_clean_wires_are_added_after() {
         let punch = scaled / (1.0 + 0.24969612 * scaled.powi(4)).powf(0.25);
         let clean = 0.75 * host.sample(wires_cache, frame) + 0.2 * host.sample(rim_cache, frame);
         assert!((host.sample(output, frame) - (clean + punch) * master).abs() < 0.00001);
+    }
+}
+
+#[test]
+fn grouped_parameter_presets_round_trip_alongside_flat_presets() {
+    preset_test_host::check_round_trip(|| Host::uninitialized(2), 2, true);
+}
+
+#[test]
+fn preset_groups_attach_the_tenth_control_to_its_layer_across_specifications() {
+    use preset_test_host::{load, save, Token};
+
+    let (grouped, flat) = {
+        let mut host = Host::new(3);
+        host.set(model_index(1), Model::Rim as i16);
+        host.set(extra_control_index(1), 67);
+        host.set(extra_control_index(2), 83);
+
+        let mut grouped = vec![Token::Open];
+        grouped.extend(save(&host));
+        grouped.push(Token::Close);
+
+        let mut flat = vec![Token::Open];
+        flat.extend((0..NT_parameterOffset()).map(|index| Token::Parameter(-(index as i16))));
+        flat.extend(
+            host.values[..extra_control_index(0)]
+                .iter()
+                .copied()
+                .map(Token::Parameter),
+        );
+        flat.push(Token::Close);
+        (grouped, flat)
+    };
+
+    for (tokens, expected) in [(grouped, 67), (flat, 100)] {
+        let host = Host::uninitialized(2);
+        load(&host, tokens);
+        host.start_audio();
+        assert_eq!(host.page_name(2), c"2-Rim Shot");
+        assert_eq!(host.values[extra_control_index(1)], expected);
+        assert_eq!(host.values[model_index(2)], Model::Rim as i16);
     }
 }

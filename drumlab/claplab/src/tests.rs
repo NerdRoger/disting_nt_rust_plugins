@@ -1,6 +1,9 @@
 //! Native host fixture for the registration, metadata, and render handoff.
 extern crate std;
 
+#[path = "../../layered-drums/preset_test_host.rs"]
+mod preset_test_host;
+
 use super::*;
 use core::{cell::Cell, ptr};
 use distingnt_sys::{
@@ -152,7 +155,7 @@ struct Host {
 impl Host {
     fn new(layers: i32) -> Self {
         let host = Self::uninitialized(layers);
-        host.notify(TRIGGER);
+        host.start_audio();
         host
     }
 
@@ -204,6 +207,12 @@ impl Host {
     fn set(&mut self, parameter: usize, value: i16) {
         self.values[parameter] = value;
         self.notify(parameter);
+    }
+
+    fn start_audio(&self) {
+        let mut buses = [0.0; 4 * LAST_BUS];
+        unsafe { factory().step.unwrap()(self.base, buses.as_mut_ptr(), 1) };
+        assert!(WORK.with(Cell::get).is_none());
     }
 
     fn notify(&self, parameter: usize) {
@@ -308,7 +317,7 @@ fn fresh_instances_use_the_captured_patch_and_saved_instances_keep_their_setting
     }
     restored.values[..GLOBALS].copy_from_slice(&[5, 13, 0, 0, 0, 0]);
     let saved_values = restored.values.clone();
-    restored.notify(TRIGGER);
+    restored.start_audio();
     assert_eq!(restored.values, saved_values);
     assert_eq!(restored.page_name(1), c"1-909 Clap");
 }
@@ -326,7 +335,7 @@ fn parameter_ordinals_survive_every_respecification() {
                 host.values[model_index(layer) + LAYER_RANDOMIZE] = 1;
             }
             host.values[RANDOMIZE_LAYERS] = 1;
-            host.notify(TRIGGER);
+            host.start_audio();
             assert_eq!(host.values[RANDOMIZE_LAYERS], 0);
             assert_eq!(host.page_name(1), c"1-909 Clap");
             let mut slots = Vec::new();
@@ -560,4 +569,9 @@ fn rendering_an_edit_keeps_the_old_hit_and_trims_the_new_mix() {
         .map(|frame| host.sample(new_slot, frame).abs())
         .fold(0.0_f32, f32::max);
     assert!((peak - 1.0).abs() < 0.00001);
+}
+
+#[test]
+fn grouped_parameter_presets_round_trip_alongside_flat_presets() {
+    preset_test_host::check_round_trip(|| Host::uninitialized(2), 2, false);
 }
