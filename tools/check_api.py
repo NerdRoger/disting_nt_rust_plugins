@@ -155,7 +155,7 @@ def main():
         "NUM_AVAILABLE_FILE_HANDLES": "kNT_numAvailableFileHandles",
         "FILE_OK": "kNT_fileOK", "DB_MIN_INF": "kNT_unitDb_minInf",
     }
-    for version in range(1, 16):
+    for version in range(1, 18):
         constants[f"API_VERSION_{version}"] = f"kNT_apiVersion{version}"
     for const, original in constants.items():
         if const != "DB_MIN_INF":
@@ -204,7 +204,7 @@ def main():
         rust.append(f'const _: Option<unsafe extern "C" fn({", ".join(arguments(args))}){ret}> = None::<{aliases[name]}>;')
         request_callback_count += 1
     assert request_callback_count == 2
-    assert callback_count == 18, f"Expected every factory callback, got {callback_count}"
+    assert callback_count == 20, f"Expected every factory callback, got {callback_count}"
     rust += ['nt_dram_section! { #[no_mangle] pub extern "C" fn api_probe_dram(x: u32) -> u32 { x ^ 55 } }',
              f'#[used] #[unsafe(link_section=".nt_abi")] static ABI: [u32; {len(labels)}] = [', ",\n".join(rexprs), "];" ]
     cpp += ['extern "C" const uint32_t abi[] __attribute__((section(".nt_abi"))) = {', ",\n".join(cexprs), "};"]

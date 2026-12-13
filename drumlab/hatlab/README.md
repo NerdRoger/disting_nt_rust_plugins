@@ -59,6 +59,6 @@ at once, and **Waits** counts occasions when a render had to wait for a slot.
 ## Installation
 
 Copy `hatlab.o` to `/programs/plug-ins/` on the NT’s SD card and rescan
-plugins. Use firmware that supports plugin API 15 for background rendering.
+plugins.
 Build with `make plugins/hatlab.o` from the repository root in the project’s
-devcontainer. See the [repository build guide](../../README.md#getting-started).
+devcontainer. See the [repository build guide](../../README.md#getting-started) for firmware requirements.

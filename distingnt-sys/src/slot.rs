@@ -1,5 +1,5 @@
 //! C ABI forwarding for every public slot.h method. Host lifetimes and buffer contracts apply.
-use crate::{NtAlgorithm, NtParameter, NtSlot};
+use crate::{NtAlgorithm, NtJsonParse, NtJsonStream, NtParameter, NtSlot};
 use core::ffi::c_char;
 unsafe extern "C" {
     pub fn rust_nt_slot_name(self_: *const NtSlot) -> *const c_char;
@@ -18,4 +18,16 @@ unsafe extern "C" {
         index: u32,
         buffer: *mut c_char,
     ) -> u32;
+    /// Call only from the firmware's custom parameter serialisation callback.
+    pub fn rust_nt_slot_serialise_parameter(
+        self_: *const NtSlot,
+        stream: *mut NtJsonStream,
+        index: u32,
+    );
+    /// Call only from the firmware's custom parameter deserialisation callback.
+    pub fn rust_nt_slot_deserialise_parameter(
+        self_: *mut NtSlot,
+        parse: *mut NtJsonParse,
+        index: u32,
+    ) -> bool;
 }

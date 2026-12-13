@@ -6,7 +6,7 @@
 use super::{
     background::{DramBufferPolicy, DramStorage},
     drawing::Canvas,
-    json::{JsonReader, JsonWriter},
+    json::{JsonReader, JsonWriter, PresetParameters},
     metadata::Definition,
     parameters::{Audio, ParameterValues, Parameters, ReadOnly, Ui},
 };
@@ -24,6 +24,9 @@ use core::{
     mem::MaybeUninit,
     ptr, slice,
 };
+
+/// Context for the host's custom parameter preset callbacks (API 17).
+pub enum ParameterPreset {}
 
 /// Optional second, independently sized array in firmware-allocated SRAM.
 /// Use `()` to omit it without adding an instance descriptor or RAM cost.
@@ -566,14 +569,17 @@ pub trait Plugin: Sized + 'static {
     const DESCRIPTION: &'static CStr;
     const TAGS: u32;
     const SPECIFICATIONS: &'static [Specification];
-    /// Version advertised by this factory. Override only when its complete ABI
-    /// and referenced firmware symbols are available in that older host.
+    /// Host API version advertised by this factory. Defaults to the current SDK
+    /// version. A lower version requires a compatible factory ABI and host symbols.
     const API_VERSION: usize = API_VERSION_CURRENT;
     /// Bytes reserved by firmware for background callbacks; zero disables jobs.
     /// Do not add this stack to configuration/state memory requirements.
     const AUDIO_WORKER_STACK_SIZE: u32 = 0;
     const CUSTOM_UI: u32 = 0;
     const PRESETS: bool = false;
+    /// Opt into API 17 parameter preset callbacks. Implement both hooks to
+    /// handle all parameters, including firmware-defined parameters.
+    const PARAMETER_PRESETS: bool = false;
     const PARAMETER_TEXT: bool = false;
     const MIDI: bool = false;
     /// Factory-wide SysEx reception, independent of per-instance MIDI callbacks.
@@ -693,6 +699,36 @@ pub trait Plugin: Sized + 'static {
     ) -> bool {
         true
     }
+    /// Write the complete parameter preset in the plugin's chosen format.
+    fn serialise_parameters(
+        _: &mut Context<
+            '_,
+            Self::State,
+            Self::Region,
+            ParameterPreset,
+            Self::StateMemory,
+            Self::ExtraRegions,
+        >,
+        _: &mut JsonWriter<'_>,
+    ) {
+    }
+
+    /// Restore the complete parameter preset. Implementations for previously
+    /// released plugins must also handle the firmware's default preset format.
+    fn deserialise_parameters(
+        _: &mut Context<
+            '_,
+            Self::State,
+            Self::Region,
+            ParameterPreset,
+            Self::StateMemory,
+            Self::ExtraRegions,
+        >,
+        _: &mut JsonReader<'_>,
+    ) -> bool {
+        false
+    }
+
     fn prefix(
         _: &mut Context<
             '_,
@@ -1017,6 +1053,27 @@ impl<S: Copy, V: Copy, Mode, M: StateMemory<S>, E: ExtraRegionLayout>
     }
 }
 
+impl<S: Copy, V: Copy, M: StateMemory<S>, E: ExtraRegionLayout>
+    Context<'_, S, V, ParameterPreset, M, E>
+{
+    /// Borrow the current slot for parameter preset I/O. The exclusive context
+    /// borrow prevents references into the plugin from spanning host reentry.
+    pub fn preset_parameters(&mut self) -> Option<PresetParameters<'_>> {
+        let index = self.algorithm_index()?;
+        let mut slot = NtSlot::EMPTY;
+        // SAFETY: the callback's algorithm index is live and slot has the SDK layout.
+        if !unsafe { NT_getSlot(&mut slot, index) } {
+            return None;
+        }
+        // SAFETY: the host initialized this callback's slot and the returned
+        // capability holds the exclusive borrow of this context.
+        unsafe {
+            let count = distingnt_sys::slot::rust_nt_slot_num_parameters(&slot);
+            Some(PresetParameters::new(slot, count, NT_parameterOffset()))
+        }
+    }
+}
+
 impl<S: Copy, V: Copy, M: StateMemory<S>, E: ExtraRegionLayout> Context<'_, S, V, Ui, M, E> {
     /// Request setup_ui for the displayed algorithm to synchronize host takeover.
     pub fn request_setup_ui(&mut self) {
@@ -1315,6 +1372,28 @@ impl<P: Plugin, const N: usize> Registration<P, N> {
     };
     pub(crate) const FACTORY: NtFactory = NtFactory {
         audio_worker_stack_size: P::AUDIO_WORKER_STACK_SIZE,
+        serialise_parameters: if P::PARAMETER_PRESETS {
+            assert!(
+                P::API_VERSION >= API_VERSION_17,
+                "custom parameter presets require API 17"
+            );
+            Some(if P::SERIALIZATION_IN_DRAM {
+                Self::serialise_parameters_in_dram
+            } else {
+                Self::serialise_parameters
+            })
+        } else {
+            None
+        },
+        deserialise_parameters: if P::PARAMETER_PRESETS {
+            Some(if P::SERIALIZATION_IN_DRAM {
+                Self::deserialise_parameters_in_dram
+            } else {
+                Self::deserialise_parameters
+            })
+        } else {
+            None
+        },
         guid: P::GUID,
         name: P::NAME.as_ptr(),
         description: P::DESCRIPTION.as_ptr(),
@@ -1504,6 +1583,19 @@ impl<P: Plugin, const N: usize> Registration<P, N> {
         unsafe extern "C" fn deserialise_in_dram(base: *mut NtAlgorithm, parse: *mut NtJsonParse) -> bool {
             unsafe { Self::deserialise(base, parse) }
         }
+
+        /// # Safety
+        /// Same live-instance and host-stream requirements as serialise_parameters.
+        unsafe extern "C" fn serialise_parameters_in_dram(base: *mut NtAlgorithm, stream: *mut NtJsonStream) {
+            unsafe { Self::serialise_parameters(base, stream); }
+        }
+
+        /// # Safety
+        /// Same live-instance and host-parser requirements as deserialise_parameters.
+        unsafe extern "C" fn deserialise_parameters_in_dram(base: *mut NtAlgorithm, parse: *mut NtJsonParse) -> bool {
+            unsafe { Self::deserialise_parameters(base, parse) }
+        }
+
     }
 
     /// # Safety
@@ -1934,6 +2026,25 @@ impl<P: Plugin, const N: usize> Registration<P, N> {
         let (mut context, mut reader) = unsafe { (Context::admit(base), JsonReader::new(parse)) };
         P::deserialise(&mut context, &mut reader)
     }
+    /// # Safety
+    /// Called by firmware for a live matching instance with an exclusive parameter preset stream.
+    #[inline(always)]
+    unsafe extern "C" fn serialise_parameters(base: *mut NtAlgorithm, stream: *mut NtJsonStream) {
+        let (mut context, mut writer) = unsafe { (Context::admit(base), JsonWriter::new(stream)) };
+        P::serialise_parameters(&mut context, &mut writer);
+    }
+
+    /// # Safety
+    /// Called by firmware for a live matching instance with an exclusive parameter preset parser.
+    #[inline(always)]
+    unsafe extern "C" fn deserialise_parameters(
+        base: *mut NtAlgorithm,
+        parse: *mut NtJsonParse,
+    ) -> bool {
+        let (mut context, mut reader) = unsafe { (Context::admit(base), JsonReader::new(parse)) };
+        P::deserialise_parameters(&mut context, &mut reader)
+    }
+
     /// # Safety
     /// Live matching instance and host prefix buffer of at least the API's minimum size.
     pub(crate) unsafe extern "C" fn prefix(

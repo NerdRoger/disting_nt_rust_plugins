@@ -74,9 +74,8 @@ a free slot. If waits recur while you edit and trigger long kicks, try a higher
 ## Installation
 
 Copy `kicklab.o` to `/programs/plug-ins/` on the NT’s SD card. Rescan plugins or
-restart the module, then add KickLab. Use firmware that supports plugin API 15
-for background rendering.
+restart the module, then add KickLab.
 
 From the repository root in the project’s devcontainer, run
 `make plugins/kicklab.o` to build it. See the
-[repository build guide](../../README.md#getting-started) for setup.
+[repository build guide](../../README.md#getting-started) for setup and firmware requirements.

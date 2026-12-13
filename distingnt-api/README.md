@@ -67,8 +67,8 @@ plugins. Their implementation bodies inline into the selected entry points;
 packaging with `--dram-callees` also moves exclusive construction helpers while
 retaining shared runtime helpers in ITC. This places code, not instance state.
 
-`Plugin::SERIALIZATION_IN_DRAM` works the same way for serialise/deserialise
-when `PRESETS` is enabled. Both placement options default to false, are selected
+`Plugin::SERIALIZATION_IN_DRAM` works the same way for the callbacks enabled
+by `PRESETS` or `PARAMETER_PRESETS`. Both placement options default to false, are selected
 independently per plugin, and keep section annotations inside the API. Plugin
 callback implementations remain ordinary safe Rust methods.
 
@@ -89,7 +89,7 @@ view scoped to that call. Both views support checked numeric element access.
 The firmware must keep the allocation live and immutable through all callbacks
 for that loaded factory and drain workers before reinitialization or teardown.
 
-Every one of the current C++ factory's 18 callback endpoints is available through
+Every one of the current C++ factory's 20 callback endpoints is available through
 `Plugin`. Required framework callbacks are registered automatically; optional
 ones are enabled as follows:
 
@@ -101,9 +101,21 @@ ones are enabled as follows:
 | midiRealtime, midiMessage | midi_realtime, midi_message | MIDI |
 | hasCustomUi, customUi, setupUi | has_custom_ui, custom_ui, setup_ui | Nonzero CUSTOM_UI mask |
 | serialise, deserialise | serialise, deserialise | PRESETS |
+| serialiseParameters, deserialiseParameters | serialise_parameters, deserialise_parameters | PARAMETER_PRESETS (API 17) |
 | midiSysEx | midi_sysex | MIDI_SYSEX |
 | parameterUiPrefix, parameterString | prefix, parameter_string | PARAMETER_TEXT |
 | stringParameterBuffer | string_parameter_buffer | STRING_PARAMETERS |
+
+In the parameter preset callbacks, call `context.preset_parameters()` to
+borrow the current algorithm's slot. Use `write_parameter` and `read_parameter`
+to save and restore individual values inside a JSON structure of your choice.
+The slot's `parameter_count()` includes firmware-defined parameters.
+`parameter_offset()` is the slot index of the plugin's first parameter.
+Handle all parameters when opting in. Plugins with existing presets should
+also accept the firmware's default format on load.
+
+`JsonReader::begin_array`, `begin_object`, `more`, and `skip_value` require
+API 16. `more` advances past the container when it returns false.
 
 `has_custom_ui` can inspect instance state to vary the overridden controls;
 its result is limited to the declared `CUSTOM_UI` mask. Its default returns

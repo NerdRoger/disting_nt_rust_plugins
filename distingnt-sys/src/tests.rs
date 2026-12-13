@@ -59,5 +59,5 @@ fn fft_storage_size_matches_header_formula_and_rejects_undefined_arithmetic() {
     assert_eq!(dsp::fft_object_size(0), None);
     assert_eq!(dsp::fft_object_size(28), None);
     assert_eq!(dsp::fft_object_size(u32::MAX), None);
-    assert_eq!(API_VERSION_CURRENT, 15);
+    assert_eq!(API_VERSION_CURRENT, 17);
 }

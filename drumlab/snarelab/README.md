@@ -71,9 +71,8 @@ a free slot. If waits recur while you edit and trigger the snare, try a higher
 ## Installation
 
 Copy `snarelab.o` to `/programs/plug-ins/` on the NT’s SD card. Rescan plugins or
-restart the module, then add SnareLab. Use firmware that supports plugin API 15
-for background rendering.
+restart the module, then add SnareLab.
 
 From the repository root in the project’s devcontainer, run
 `make plugins/snarelab.o` to build it. See the
-[repository build guide](../../README.md#getting-started) for setup.
+[repository build guide](../../README.md#getting-started) for setup and firmware requirements.

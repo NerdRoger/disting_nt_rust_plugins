@@ -268,7 +268,7 @@ the preset after finding a sound you want to keep.
 ## Installation and housekeeping
 
 Copy `wavesmith.o` to `/programs/plug-ins/` on the NT's SD card, then rescan plugins
-or restart the module and add Wavesmith. Use firmware that supports plugin API 14.
+or restart the module and add Wavesmith. See the [repository guide](../README.md#getting-started) for firmware requirements.
 
 Here is a video I made covering most of the functionality described above.
 

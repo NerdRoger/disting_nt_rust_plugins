@@ -23,7 +23,9 @@ pub const API_VERSION_12: usize = 12;
 pub const API_VERSION_13: usize = 13;
 pub const API_VERSION_14: usize = 14;
 pub const API_VERSION_15: usize = 15;
-pub const API_VERSION_CURRENT: usize = API_VERSION_15;
+pub const API_VERSION_16: usize = 16;
+pub const API_VERSION_17: usize = 17;
+pub const API_VERSION_CURRENT: usize = API_VERSION_17;
 pub const NUM_INPUT_BUSSES: usize = 12;
 pub const NUM_OUTPUT_BUSSES: usize = 8;
 pub const NUM_AUX_BUSSES: usize = 44;
@@ -284,6 +286,8 @@ pub struct NtFactory {
     pub parameter_string: Option<ParameterString>,
     pub string_parameter_buffer: Option<StringParameterBuffer>,
     pub audio_worker_stack_size: u32,
+    pub serialise_parameters: Option<Serialise>,
+    pub deserialise_parameters: Option<Deserialise>,
 }
 
 /// Rust counterpart to the `NT_PARAMETER_IO()` C macro.

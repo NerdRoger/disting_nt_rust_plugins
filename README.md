@@ -15,7 +15,7 @@ in `NerdRoger/disting_nt_plugins`. Production plugins depend only on the safe AP
   - [Tom Lab](drumlab/tomlab/README.md) is a mono tom with 1–6 layers (default 2), twelve synthesis models, and global tuning.
   - [`layered-drums`](drumlab/layered-drums) contains the shared playback, scope, and DSP code.
 - `monosynth`: Rust port of [Expert Sleepers' C++ monosynth example](https://github.com/expertsleepersltd/distingNT_API/blob/main/examples/monosynth.cpp), created as a Rust learning experiment.
-- `distingNT_API`: independent upstream Git submodule, pinned to `1780254aebc3c73b96c351a7b12c325d1f983402`.
+- `distingNT_API`: independent upstream Git submodule, pinned to upstream `main` at `33dc69f075e6a052e67a19d8be417174ee69735a`.
 - `tools`: ABI, layering and loader validation.
 - `.devcontainer`: build environment with Rust and GNU Arm tools.
 
@@ -40,8 +40,8 @@ cargo fmt --all -- --check
 Build outputs are `plugins/wavesmith.o`, `plugins/rust-window-comparator.o`,
 `plugins/rusttest.o` (the monosynth), `plugins/kicklab.o`, `plugins/snarelab.o`,
 `plugins/hatlab.o`, `plugins/claplab.o`, and `plugins/tomlab.o`. Cargo intermediates live in ignored
-`target/`. The drum labs require API-v15-capable firmware for background rendering.
-The other plugins require API-v14-capable firmware.
+`target/`. New builds advertise the pinned SDK's current plugin API version.
+The current pin requires firmware that supports API 17.
 
 ## Building with wslc from Windows
 

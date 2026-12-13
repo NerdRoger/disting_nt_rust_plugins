@@ -22,4 +22,8 @@ unsafe extern "C" {
     pub fn rust_nt_json_match_name(self_: *mut NtJsonParse, name: *const c_char) -> bool;
     pub fn rust_nt_json_skip_member(self_: *mut NtJsonParse) -> bool;
     pub fn rust_nt_json_parse_null(self_: *mut NtJsonParse) -> bool;
+    pub fn rust_nt_json_begin_array(self_: *mut NtJsonParse) -> bool;
+    pub fn rust_nt_json_begin_object(self_: *mut NtJsonParse) -> bool;
+    pub fn rust_nt_json_more(self_: *mut NtJsonParse) -> bool;
+    pub fn rust_nt_json_skip_value(self_: *mut NtJsonParse) -> bool;
 }

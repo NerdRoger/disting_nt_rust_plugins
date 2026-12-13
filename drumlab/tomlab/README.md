@@ -57,4 +57,4 @@ preallocated DRAM use. Save the NT preset to keep the patch.
 
 Run `make plugins/tomlab.o` in the repository devcontainer. Copy the built
 object to `/programs/plug-ins/` on the NT's SD card and rescan plugins.
-Use firmware that supports plugin API 15 for background rendering.
+See the [repository guide](../../README.md#getting-started) for firmware requirements.

@@ -1,7 +1,8 @@
 //! Borrowed host JSON handles. Their constructors establish the FFI contract.
-use crate::raw::{NtJsonParse, NtJsonStream};
+use crate::raw::{NtAlgorithm, NtJsonParse, NtJsonStream, NtSlot};
 use crate::serialisation::*;
 use core::{ffi::CStr, marker::PhantomData};
+use distingnt_sys::slot::{rust_nt_slot_deserialise_parameter, rust_nt_slot_serialise_parameter};
 
 /// Minimal JSON operations needed by reusable preset readers. Mockable in tests.
 pub trait Reader {
@@ -15,12 +16,89 @@ pub trait Writer {
     fn boolean_member(&mut self, name: &CStr, value: bool);
 }
 
+/// The current algorithm's parameter slot during an API 17 parameter preset callback.
+/// Indices include the firmware-defined parameters before the plugin's own.
+pub struct PresetParameters<'a> {
+    slot: NtSlot,
+    count: u32,
+    offset: u32,
+    _callback: PhantomData<&'a mut NtAlgorithm>,
+}
+
+impl PresetParameters<'_> {
+    /// # Safety
+    /// The slot must belong to the live instance in the parameter preset callback.
+    /// The caller holds an exclusive borrow of that callback's context.
+    pub(crate) unsafe fn new(slot: NtSlot, count: u32, offset: u32) -> Self {
+        Self {
+            slot,
+            count,
+            offset,
+            _callback: PhantomData,
+        }
+    }
+
+    /// Total parameter count, including firmware-defined parameters.
+    pub fn parameter_count(&self) -> u32 {
+        self.count
+    }
+
+    /// Slot index of plugin parameter zero.
+    pub fn parameter_offset(&self) -> u32 {
+        self.offset
+    }
+
+    /// Write a parameter through the firmware's preset encoder.
+    /// Returns false and writes nothing if the slot index is out of bounds.
+    pub fn write_parameter(&mut self, writer: &mut JsonWriter<'_>, index: u32) -> bool {
+        if index >= self.count {
+            return false;
+        }
+        // SAFETY: the capability and stream exist only within host callbacks.
+        unsafe { rust_nt_slot_serialise_parameter(&self.slot, writer.raw, index) };
+        true
+    }
+
+    /// Restore a parameter through the firmware's preset decoder.
+    /// Returns false for an out-of-bounds index or a firmware decoding failure.
+    pub fn read_parameter(&mut self, reader: &mut JsonReader<'_>, index: u32) -> bool {
+        // SAFETY: the context is borrowed exclusively, including during host reentry.
+        index < self.count
+            && unsafe { rust_nt_slot_deserialise_parameter(&mut self.slot, reader.raw, index) }
+    }
+}
+
 pub struct JsonReader<'a> {
     raw: *mut NtJsonParse,
     _borrow: PhantomData<&'a mut NtJsonParse>,
 }
 
 impl JsonReader<'_> {
+    /// Enter the current array. Returns false if the current token is a different type.
+    #[inline]
+    pub fn begin_array(&mut self) -> bool {
+        unsafe { rust_nt_json_begin_array(self.raw) }
+    }
+
+    /// Enter the current object. Returns false if the current token is a different type.
+    #[inline]
+    pub fn begin_object(&mut self) -> bool {
+        unsafe { rust_nt_json_begin_object(self.raw) }
+    }
+
+    /// Check for another item or member. At the end, advances past the container
+    /// and returns false.
+    #[inline]
+    pub fn more(&mut self) -> bool {
+        unsafe { rust_nt_json_more(self.raw) }
+    }
+
+    /// Skip the current JSON value, such as an unrecognized array element.
+    #[inline]
+    pub fn skip_value(&mut self) -> bool {
+        unsafe { rust_nt_json_skip_value(self.raw) }
+    }
+
     /// # Safety
     /// The pointer must be a valid host parser, exclusively available for the
     /// adapter's lifetime. The adapter must not outlive the deserialise callback.

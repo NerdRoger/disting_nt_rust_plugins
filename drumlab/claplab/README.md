@@ -54,6 +54,6 @@ for a free slot. Save the NT preset to keep your sound.
 ## Installation
 
 Copy `claplab.o` to `/programs/plug-ins/` on the NT’s SD card and rescan
-plugins. Use firmware that supports plugin API 15 for background rendering.
+plugins.
 Build with `make plugins/claplab.o` from the repository root in the project’s
-devcontainer. See the [repository build guide](../../README.md#getting-started).
+devcontainer. See the [repository build guide](../../README.md#getting-started) for firmware requirements.

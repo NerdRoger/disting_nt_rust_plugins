@@ -143,6 +143,7 @@ impl<const ENABLED: bool> Plugin for AllCallbacks<ENABLED> {
     const SPECIFICATIONS: &'static [Specification] = &[];
     const CUSTOM_UI: u32 = if ENABLED { POT_L } else { 0 };
     const PRESETS: bool = ENABLED;
+    const PARAMETER_PRESETS: bool = ENABLED;
     const PARAMETER_TEXT: bool = ENABLED;
     const MIDI: bool = ENABLED;
     const MIDI_SYSEX: bool = ENABLED;
@@ -182,6 +183,29 @@ impl<const ENABLED: bool> Plugin for AllCallbacks<ENABLED> {
         }
         Some(())
     }
+    fn serialise_parameters(
+        context: &mut Context<'_, Self::State, (), ParameterPreset>,
+        writer: &mut JsonWriter<'_>,
+    ) {
+        if let Some(mut params) = context.preset_parameters() {
+            assert_eq!(params.parameter_count(), 10);
+            let first_plugin = params.parameter_offset();
+            assert!(params.write_parameter(writer, 0));
+            assert!(params.write_parameter(writer, first_plugin));
+            assert!(!params.write_parameter(writer, 10));
+        }
+    }
+    fn deserialise_parameters(
+        context: &mut Context<'_, Self::State, (), ParameterPreset>,
+        reader: &mut JsonReader<'_>,
+    ) -> bool {
+        let Some(mut params) = context.preset_parameters() else {
+            return false;
+        };
+        let first_plugin = params.parameter_offset();
+        assert!(!params.read_parameter(reader, 10));
+        params.read_parameter(reader, 0) && params.read_parameter(reader, first_plugin)
+    }
     fn has_custom_ui(context: &mut Context<'_, Self::State, (), ReadOnly>) -> u32 {
         if context.state()[0] == 0 {
             0
@@ -204,8 +228,8 @@ impl<const ENABLED: bool> Plugin for AllCallbacks<ENABLED> {
     }
 }
 #[test]
-fn all_eighteen_header_endpoints_are_available_and_optional_hooks_can_be_disabled() {
-    fn availability(factory: &NtFactory) -> [bool; 18] {
+fn all_twenty_header_endpoints_are_available_and_optional_hooks_can_be_disabled() {
+    fn availability(factory: &NtFactory) -> [bool; 20] {
         [
             factory.calculate_static_requirements.is_some(),
             factory.initialise.is_some(),
@@ -225,20 +249,134 @@ fn all_eighteen_header_endpoints_are_available_and_optional_hooks_can_be_disable
             factory.parameter_ui_prefix.is_some(),
             factory.parameter_string.is_some(),
             factory.string_parameter_buffer.is_some(),
+            factory.serialise_parameters.is_some(),
+            factory.deserialise_parameters.is_some(),
         ]
     }
     assert_eq!(
         availability(&Registration::<AllCallbacks<true>, 0>::FACTORY),
-        [true; 18]
+        [true; 20]
     );
     assert_eq!(
         availability(&Registration::<AllCallbacks<false>, 0>::FACTORY),
         [
             false, false, true, true, true, true, true, false, false, false, false, false, false,
-            false, false, false, false, false
+            false, false, false, false, false, false, false
         ]
     );
 }
+#[derive(Default)]
+struct PresetIo {
+    indices: std::vec::Vec<u32>,
+    fail_at: Option<u32>,
+    object: bool,
+    remaining: usize,
+    ended: bool,
+}
+
+#[no_mangle]
+extern "C" fn NT_getSlot(_: *mut NtSlot, index: u32) -> bool {
+    index == 3
+}
+
+#[no_mangle]
+extern "C" fn rust_nt_slot_num_parameters(_: *const NtSlot) -> u32 {
+    10
+}
+
+#[no_mangle]
+unsafe extern "C" fn rust_nt_slot_serialise_parameter(
+    _: *const NtSlot,
+    stream: *mut NtJsonStream,
+    index: u32,
+) {
+    unsafe { &mut *stream.cast::<PresetIo>() }
+        .indices
+        .push(index);
+}
+
+#[no_mangle]
+unsafe extern "C" fn rust_nt_slot_deserialise_parameter(
+    _: *mut NtSlot,
+    parse: *mut NtJsonParse,
+    index: u32,
+) -> bool {
+    let input = unsafe { &mut *parse.cast::<PresetIo>() };
+    input.indices.push(index);
+    input.fail_at != Some(index)
+}
+
+#[no_mangle]
+unsafe extern "C" fn rust_nt_json_begin_array(parse: *mut NtJsonParse) -> bool {
+    !unsafe { &*parse.cast::<PresetIo>() }.object
+}
+
+#[no_mangle]
+unsafe extern "C" fn rust_nt_json_begin_object(parse: *mut NtJsonParse) -> bool {
+    unsafe { &*parse.cast::<PresetIo>() }.object
+}
+
+#[no_mangle]
+unsafe extern "C" fn rust_nt_json_more(parse: *mut NtJsonParse) -> bool {
+    let input = unsafe { &mut *parse.cast::<PresetIo>() };
+    input.ended = input.remaining == 0;
+    !input.ended
+}
+
+#[no_mangle]
+unsafe extern "C" fn rust_nt_json_skip_value(parse: *mut NtJsonParse) -> bool {
+    let input = unsafe { &mut *parse.cast::<PresetIo>() };
+    let Some(remaining) = input.remaining.checked_sub(1) else {
+        return false;
+    };
+    input.remaining = remaining;
+    true
+}
+
+#[test]
+fn parameter_preset_callbacks_forward_system_and_plugin_indices_and_report_failure() {
+    let _host = super::super::tests::Host::new();
+    let allocation = Allocation::for_plugin::<AllCallbacks<true>>();
+    let base = allocation.construct_plugin::<AllCallbacks<true>>();
+    let factory = &Registration::<AllCallbacks<true>, 0>::FACTORY;
+    let mut output = PresetIo::default();
+    unsafe { factory.serialise_parameters.unwrap()(base, (&mut output as *mut PresetIo).cast()) };
+    assert_eq!(output.indices, [0, 7]);
+
+    for fail_at in [None, Some(7)] {
+        let mut input = PresetIo {
+            fail_at,
+            ..PresetIo::default()
+        };
+        let restored = unsafe {
+            factory.deserialise_parameters.unwrap()(base, (&mut input as *mut PresetIo).cast())
+        };
+        assert_eq!(restored, fail_at.is_none());
+        assert_eq!(input.indices, [0, 7]);
+    }
+}
+
+#[test]
+fn json_reader_forwards_container_iteration_and_value_skipping() {
+    for object in [false, true] {
+        let mut input = PresetIo {
+            object,
+            remaining: 2,
+            ..PresetIo::default()
+        };
+        let mut reader = unsafe { JsonReader::new((&mut input as *mut PresetIo).cast()) };
+        assert_eq!(reader.begin_array(), !object);
+        assert_eq!(reader.begin_object(), object);
+        assert!(reader.more());
+        assert!(reader.skip_value());
+        assert!(reader.more());
+        assert!(reader.skip_value());
+        assert!(!reader.more());
+        assert!(!reader.skip_value());
+        assert!(input.ended);
+    }
+}
+
 #[test]
 fn sysex_forwards_exact_factory_wide_bytes_and_handles_empty_or_null_input() {
     SYSEX_MESSAGES.with(|messages| messages.borrow_mut().clear());
