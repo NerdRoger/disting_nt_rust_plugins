@@ -868,6 +868,7 @@ impl Plugin for KickLab {
     const AUDIO_WORKER_STACK_SIZE: u32 = 2048;
     const INITIALIZATION_IN_DRAM: bool = true;
     const DRAWING_IN_DRAM: bool = true;
+    const AUDIO_WORKER_IN_DRAM: bool = true;
     const STATIC_INITIALIZATION: bool = true;
     const SHARED_STATIC_DRAM: Option<&'static SharedStaticDram<Self>> = Some(&TABLE_DRAM);
     const SPECIFICATIONS: &'static [Specification] = &[
@@ -1074,45 +1075,49 @@ impl Plugin for KickLab {
         preset::deserialise(context, reader, flat_parameter_index)
     }
 
-    fn parameter_string(
-        context: &mut Callback<'_, ReadOnly>,
-        parameter: i32,
-        value: i32,
-        output: &mut [c_char],
-    ) -> i32 {
-        if let Some(length) = TRIGGER_CONTROLS.channel_text(parameter, value, output) {
-            return length;
-        }
-        let layer_field = parameter_layer(parameter, context.state().layers);
-        if parameter == RANDOMIZE_LAYERS as i32 || matches!(layer_field, Some((_, LAYER_RANDOMIZE)))
-        {
-            return write_randomize_label(output, value);
-        }
-        if parameter == CUTOFF as i32 {
-            let hz = cutoff_hz(value as i16);
-            if hz == 0 {
-                return write_text(output, b"Off");
+    distingnt_api::nt_dram_section! {
+        fn parameter_string(
+            context: &mut Callback<'_, ReadOnly>,
+            parameter: i32,
+            value: i32,
+            output: &mut [c_char],
+        ) -> i32 {
+            if let Some(length) = TRIGGER_CONTROLS.channel_text(parameter, value, output) {
+                return length;
             }
-            if let Some(length) =
-                distingnt_api::api::text::format_integer_chars(output, i32::from(hz))
+            let layer_field = parameter_layer(parameter, context.state().layers);
+            if parameter == RANDOMIZE_LAYERS as i32 || matches!(layer_field, Some((_, LAYER_RANDOMIZE)))
             {
-                return output.get_mut(length..).map_or(length as i32, |suffix| {
-                    length as i32 + write_text(suffix, b" Hz")
-                });
+                return write_randomize_label(output, value);
             }
+            if parameter == CUTOFF as i32 {
+                let hz = cutoff_hz(value as i16);
+                if hz == 0 {
+                    return write_text(output, b"Off");
+                }
+                if let Some(length) =
+                    distingnt_api::api::text::format_integer_chars(output, i32::from(hz))
+                {
+                    return output.get_mut(length..).map_or(length as i32, |suffix| {
+                        length as i32 + write_text(suffix, b" Hz")
+                    });
+                }
+            }
+            if matches!(layer_field, Some((_, 0))) {
+                return write_model_name(output, &MODEL_NAMES, value);
+            }
+            0
         }
-        if matches!(layer_field, Some((_, 0))) {
-            return write_model_name(output, &MODEL_NAMES, value);
-        }
-        0
     }
 
-    fn prefix(context: &mut Callback<'_, ReadOnly>, parameter: i32, output: &mut [c_char]) -> i32 {
-        let layers = context.state().layers;
-        parameter_layer(parameter, layers)
-            .map(|(layer, _)| layer)
-            .and_then(|layer| LAYER_PREFIXES.get(layer))
-            .map_or(0, |prefix| write_text(output, prefix))
+    distingnt_api::nt_dram_section! {
+        fn prefix(context: &mut Callback<'_, ReadOnly>, parameter: i32, output: &mut [c_char]) -> i32 {
+            let layers = context.state().layers;
+            parameter_layer(parameter, layers)
+                .map(|(layer, _)| layer)
+                .and_then(|layer| LAYER_PREFIXES.get(layer))
+                .map_or(0, |prefix| write_text(output, prefix))
+        }
     }
 
     fn parameter_changed(context: &mut Callback<'_, Audio>, parameter: i32) {

@@ -596,6 +596,8 @@ pub trait Plugin: Sized + 'static {
     const INITIALIZATION_IN_DRAM: bool = false;
     /// Place drawing and its exclusive callees in DRAM when packaging with --dram-callees.
     const DRAWING_IN_DRAM: bool = false;
+    /// Place the asynchronous worker callback and its exclusive callees in DRAM.
+    const AUDIO_WORKER_IN_DRAM: bool = false;
     /// Place preset serialization/deserialization callbacks in DRAM.
     /// Exclusive callees follow when packaging with --dram-callees.
     const SERIALIZATION_IN_DRAM: bool = false;
@@ -1333,8 +1335,15 @@ impl<P: Plugin, const N: usize> Registration<P, N> {
     // Keep address-taken callbacks in a relocation-friendly constant table.
     // Volatile reads avoid LLVM lowering direct function-address materialization
     // to GOT_PREL, which the NT object loader does not support.
-    const BACKGROUND_CALLBACKS: (AudioWorker, LargeSysExFetch, LargeSysExComplete) =
-        (Self::audio_worker, Self::sysex_fetch, Self::sysex_complete);
+    const BACKGROUND_CALLBACKS: (AudioWorker, LargeSysExFetch, LargeSysExComplete) = (
+        if P::AUDIO_WORKER_IN_DRAM {
+            Self::audio_worker_in_dram
+        } else {
+            Self::audio_worker
+        },
+        Self::sysex_fetch,
+        Self::sysex_complete,
+    );
     const STATIC_DRAM_DESCRIPTOR: Option<&'static SharedStaticDram<P>> = P::SHARED_STATIC_DRAM;
 
     #[inline(always)]
@@ -1893,6 +1902,11 @@ impl<P: Plugin, const N: usize> Registration<P, N> {
             );
         }
         raw.cast()
+    }
+    crate::nt_dram_section! {
+        unsafe extern "C" fn audio_worker_in_dram(base: *mut NtAlgorithm, data: u32) {
+            unsafe { Self::audio_worker(base, data); }
+        }
     }
     unsafe extern "C" fn audio_worker(base: *mut NtAlgorithm, data: u32) {
         let raw = base.cast::<Storage<P::State, P::StateMemory, P::ExtraRegions>>();
