@@ -18,6 +18,7 @@ struct Hit {
     wave: Wave,
     frame: usize,
     fade: Option<Fade>,
+    output_scale: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -36,13 +37,14 @@ impl Fade {
 }
 
 impl Hit {
-    const EMPTY: Self = Self::new(Wave { slot: 0, len: 0 });
+    const EMPTY: Self = Self::new(Wave { slot: 0, len: 0 }, 1.0);
 
-    const fn new(wave: Wave) -> Self {
+    const fn new(wave: Wave, gain: f32) -> Self {
         Self {
             wave,
             frame: 0,
             fade: None,
+            output_scale: OUTPUT_VOLTS * gain,
         }
     }
 
@@ -111,7 +113,13 @@ impl Player {
         occupied
     }
 
-    fn trigger(&mut self, art: Articulation, open_start: usize, trace: &mut PlaybackTrace) {
+    pub(crate) fn trigger(
+        &mut self,
+        art: Articulation,
+        open_start: usize,
+        gain: f32,
+        trace: &mut PlaybackTrace,
+    ) {
         let Some(wave) = self.current[art as usize] else {
             trace.rejected(true);
             return;
@@ -123,12 +131,12 @@ impl Player {
                 }
             }
         }
-        if wave.len != 0 {
+        if wave.len != 0 && gain > 0.0 {
             if let Some(voice) = self.voices.iter_mut().find(|voice| !voice.active()) {
-                *voice = Hit::new(wave);
+                *voice = Hit::new(wave, gain);
             } else if !self.stolen.active() {
                 if let Some(oldest) = self.voices.iter_mut().max_by_key(|voice| voice.frame) {
-                    let stolen = core::mem::replace(oldest, Hit::new(wave));
+                    let stolen = core::mem::replace(oldest, Hit::new(wave, gain));
                     // Set the fade before storing the hit to avoid an ARM memmove call.
                     self.stolen = Hit {
                         fade: Some(stolen.fade.unwrap_or_else(|| Fade::new(self.steal_frames))),
@@ -140,7 +148,7 @@ impl Player {
                 return;
             }
         }
-        trace.accepted(art, wave.len == 0);
+        trace.accepted(art, wave.len == 0 || gain == 0.0);
         self.displayed = art;
     }
 
@@ -150,6 +158,7 @@ impl Player {
         buses: &mut [f32],
         frames: usize,
         inputs: [Option<usize>; 2],
+        trigger_gain: f32,
         output: Option<usize>,
         replace: bool,
         open_start: usize,
@@ -183,7 +192,7 @@ impl Player {
             trace.edges(edges, frame);
             // Read both trigger inputs before touching the corresponding output frame.
             self.mix(buffers, buses, output, start..frame, replace, trace);
-            self.trigger(art, open_start, trace);
+            self.trigger(art, open_start, trigger_gain, trace);
             start = frame;
         }
         self.mix(buffers, buses, output, start..frames, replace, trace);
@@ -216,7 +225,7 @@ impl Player {
                             let Some(wave) = wave.get(hit.frame..hit.frame + count) else {
                                 return false;
                             };
-                            let scale = fade.step * OUTPUT_VOLTS;
+                            let scale = fade.step * hit.output_scale;
                             for (index, (out, &sample)) in samples.iter_mut().zip(wave).enumerate()
                             {
                                 *out += sample * (fade.remaining - index) as f32 * scale;
@@ -226,7 +235,7 @@ impl Player {
                                 return false;
                             };
                             for (out, &sample) in samples.iter_mut().zip(wave) {
-                                *out += sample * OUTPUT_VOLTS;
+                                *out += sample * hit.output_scale;
                             }
                         }
                         true
@@ -253,7 +262,7 @@ mod tests {
             let open = Wave { slot: 2, len: 500 };
             let mut player = Player {
                 current: [None, Some(open)],
-                voices: [Hit::new(open); VOICES],
+                voices: [Hit::new(open, 0.5); VOICES],
                 stolen: Hit::EMPTY,
                 gate_high: [false; 2],
                 displayed: Articulation::Open,
@@ -263,11 +272,13 @@ mod tests {
             player.voices[0].frame = 100;
             player.voices[0].fade = fade;
 
-            player.trigger(Articulation::Open, 2, &mut PlaybackTrace::default());
+            player.trigger(Articulation::Open, 2, 1.0, &mut PlaybackTrace::default());
 
             assert_eq!(player.voices[0].frame, 0);
             assert!(player.voices[0].fade.is_none());
             assert_eq!(player.stolen.frame, 100);
+            assert_eq!(player.voices[0].output_scale, OUTPUT_VOLTS);
+            assert_eq!(player.stolen.output_scale, OUTPUT_VOLTS * 0.5);
             let expected = fade.unwrap_or_else(|| Fade::new(96));
             let stolen_fade = player.stolen.fade.unwrap();
             assert_eq!(stolen_fade.remaining, expected.remaining);

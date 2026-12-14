@@ -19,6 +19,8 @@ mod random;
 mod render;
 #[path = "../../layered-drums/scope.rs"]
 mod scope;
+#[path = "../../layered-drums/trigger_controls.rs"]
+mod trigger_controls;
 mod voice;
 #[allow(dead_code)]
 #[path = "../../layered-drums/wave_math.rs"]
@@ -66,7 +68,10 @@ const OUTPUT_MODE: usize = 2;
 const MASTER_DRIVE: usize = 3;
 const GAIN: usize = 4;
 const RANDOMIZE_LAYERS: usize = 5;
-const GLOBALS: usize = 6;
+const LEGACY_GLOBALS: usize = 6;
+const TRIGGER_CONTROLS: trigger_controls::TriggerControls =
+    trigger_controls::TriggerControls::new(LEGACY_GLOBALS, false);
+const GLOBALS: usize = TRIGGER_CONTROLS.end();
 const LAYER_FIELDS: usize = LAYER_FIRST_CONTROL + CONTROLS;
 const LAYER_PREFIXES: [&[u8]; MAX_LAYERS] = [b"L1: ", b"L2: ", b"L3: ", b"L4: ", b"L5: ", b"L6: "];
 static LAYER_PAGE_NAME_STORAGE: [[PageNameBytes; MODEL_NAMES.len()]; MAX_LAYERS] =
@@ -214,6 +219,16 @@ fn model_index(layer: usize) -> usize {
     GLOBALS + LAYER_FIELDS * layer
 }
 
+// Flat presets stored the layer blocks immediately after the original common parameters.
+fn flat_parameter_index(index: usize, layers: usize) -> Option<usize> {
+    const LEGACY_LAYER_FIELDS: usize = 14;
+    let Some(offset) = index.checked_sub(LEGACY_GLOBALS) else {
+        return Some(index);
+    };
+    let layer = offset / LEGACY_LAYER_FIELDS;
+    (layer < layers).then(|| model_index(layer) + offset % LEGACY_LAYER_FIELDS)
+}
+
 fn control_index(layer: usize, slot: usize) -> usize {
     model_index(layer) + LAYER_FIRST_CONTROL + slot
 }
@@ -296,6 +311,7 @@ fn restore_model_controls(context: &mut Callback<'_, Audio>) {
     if context.read_parameters().value(RANDOMIZE_LAYERS) == Some(1) {
         context.parameters().set(RANDOMIZE_LAYERS, 0);
     }
+    TRIGGER_CONTROLS.restore_graying(context);
     let state = context.state_mut();
     state.parameter_setup = ParameterSetup::Ready;
     state.dirty = true;
@@ -444,6 +460,9 @@ fn handle_parameter_change(context: &mut Callback<'_, Audio>, parameter: i32) {
         return;
     }
 
+    if TRIGGER_CONTROLS.parameter_changed(context, parameter) {
+        return;
+    }
     if parameter == RANDOMIZE_LAYERS as i32 {
         randomize_layers(context);
         return;
@@ -560,6 +579,7 @@ impl Plugin for ClapLab {
     const TAGS: u32 = TAG_INSTRUMENT;
     const PARAMETER_TEXT: bool = true;
     const PARAMETER_PRESETS: bool = true;
+    const MIDI: bool = true;
     const SERIALIZATION_IN_DRAM: bool = true;
     const AUDIO_WORKER_STACK_SIZE: u32 = 2048;
     const INITIALIZATION_IN_DRAM: bool = true;
@@ -581,7 +601,7 @@ impl Plugin for ClapLab {
         Some(Configuration {
             parameters: model_index(layers),
             pages: layers + 1,
-            page_indices: GLOBALS + LAYER_FIELDS * layers,
+            page_indices: model_index(layers),
             regions: 0,
         })
     }
@@ -696,9 +716,8 @@ impl Plugin for ClapLab {
         for (index, item) in globals.into_iter().enumerate() {
             metadata.set_parameter(index, item)?;
         }
-        let indices: [u8; GLOBALS] = core::array::from_fn(|index| index as u8);
-        metadata.add_page(c"Clap Lab", 0, &indices)?;
         let layers = layer_count(specs)?;
+        TRIGGER_CONTROLS.add_common_page(metadata, Self::NAME)?;
         for (layer, names) in LAYER_PAGE_NAMES.iter().take(layers).enumerate() {
             let base = model_index(layer);
             let (model, level, initial_controls) =
@@ -747,14 +766,14 @@ impl Plugin for ClapLab {
         context: &mut Callback<'_, ParameterPreset>,
         writer: &mut JsonWriter<'_>,
     ) {
-        preset::serialise(context, writer, None);
+        preset::serialise(context, writer);
     }
 
     fn deserialise_parameters(
         context: &mut Callback<'_, ParameterPreset>,
         reader: &mut JsonReader<'_>,
     ) -> bool {
-        preset::deserialise(context, reader, None)
+        preset::deserialise(context, reader, flat_parameter_index)
     }
 
     fn parameter_string(
@@ -763,6 +782,9 @@ impl Plugin for ClapLab {
         value: i32,
         output: &mut [c_char],
     ) -> i32 {
+        if let Some(length) = TRIGGER_CONTROLS.channel_text(parameter, value, output) {
+            return length;
+        }
         let layer_field = parameter_layer(parameter, context.state().layers);
         if parameter == RANDOMIZE_LAYERS as i32 || matches!(layer_field, Some((_, LAYER_RANDOMIZE)))
         {
@@ -817,6 +839,12 @@ impl Plugin for ClapLab {
         false
     }
 
+    fn midi_message(context: &mut Callback<'_, Audio>, status: u8, note: u8, velocity: u8) {
+        if let Some((gain, _)) = TRIGGER_CONTROLS.midi_hit(context, status, note, velocity) {
+            context.state_mut().player.trigger(gain);
+        }
+    }
+
     fn step(context: &mut Callback<'_, Audio>, buses: &mut [f32], frames: usize) {
         match context.state().parameter_setup {
             ParameterSetup::AwaitingAudio => restore_model_controls(context),
@@ -825,6 +853,7 @@ impl Plugin for ClapLab {
         }
         let parameters = context.read_parameters();
         let trigger = parameters.value(TRIGGER).and_then(bus_index);
+        let trigger_gain = TRIGGER_CONTROLS.cv_gain(context);
         let output = parameters.value(OUTPUT).and_then(bus_index);
         let replace = parameters.value(OUTPUT_MODE) == Some(1);
         let mut player = context.state().player;
@@ -835,6 +864,7 @@ impl Plugin for ClapLab {
             buses,
             frames,
             trigger,
+            trigger_gain,
             output,
             replace,
             &mut diagnostics,

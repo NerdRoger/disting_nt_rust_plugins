@@ -22,6 +22,8 @@ mod random;
 mod render;
 #[path = "../../layered-drums/scope.rs"]
 mod scope;
+#[path = "../../layered-drums/trigger_controls.rs"]
+mod trigger_controls;
 mod voice;
 #[allow(dead_code)]
 #[path = "../../layered-drums/wave_math.rs"]
@@ -69,7 +71,10 @@ const GAIN: usize = 5;
 const CLOSED_DECAY: usize = 6;
 const OPEN_DECAY: usize = 7;
 const RANDOMIZE_LAYERS: usize = 8;
-const GLOBALS: usize = 9;
+const LEGACY_GLOBALS: usize = 9;
+const TRIGGER_CONTROLS: trigger_controls::TriggerControls =
+    trigger_controls::TriggerControls::new(LEGACY_GLOBALS, true);
+const GLOBALS: usize = TRIGGER_CONTROLS.end();
 const LAYER_FIELDS: usize = LAYER_FIRST_CONTROL + CONTROLS;
 const LAYER_PREFIXES: [&[u8]; MAX_LAYERS] = [
     b"L1: ", b"L2: ", b"L3: ", b"L4: ", b"L5: ", b"L6: ", b"L7: ", b"L8: ",
@@ -176,6 +181,16 @@ fn layer_base(layer: usize) -> usize {
     GLOBALS + LAYER_FIELDS * layer
 }
 
+// Flat presets stored the layer blocks immediately after the original common parameters.
+fn flat_parameter_index(index: usize, layers: usize) -> Option<usize> {
+    const LEGACY_LAYER_FIELDS: usize = 11;
+    let Some(offset) = index.checked_sub(LEGACY_GLOBALS) else {
+        return Some(index);
+    };
+    let layer = offset / LEGACY_LAYER_FIELDS;
+    (layer < layers).then(|| layer_base(layer) + offset % LEGACY_LAYER_FIELDS)
+}
+
 fn layer_page_indices(layer: usize) -> [u8; LAYER_FIELDS] {
     let base = layer_base(layer);
     core::array::from_fn(|field| (base + field) as u8)
@@ -246,6 +261,7 @@ fn restore_model_controls(context: &mut Callback<'_, Audio>) {
     if context.read_parameters().value(RANDOMIZE_LAYERS) == Some(1) {
         context.parameters().set(RANDOMIZE_LAYERS, 0);
     }
+    TRIGGER_CONTROLS.restore_graying(context);
     let state = context.state_mut();
     state.parameter_setup = ParameterSetup::Ready;
     state.dirty = Articulation::BOTH;
@@ -354,6 +370,9 @@ fn apply_randomization(context: &mut Callback<'_, Audio>, layer: Option<usize>) 
 
 fn handle_parameter_change(context: &mut Callback<'_, Audio>, parameter: i32) {
     if context.state().parameter_setup != ParameterSetup::Ready {
+        return;
+    }
+    if TRIGGER_CONTROLS.parameter_changed(context, parameter) {
         return;
     }
     if parameter == RANDOMIZE_LAYERS as i32 {
@@ -506,6 +525,7 @@ fn play_block(context: &mut Callback<'_, Audio>, buses: &mut [f32], frames: usiz
         [CLOSED_TRIGGER, OPEN_TRIGGER].map(|index| parameters.value(index).and_then(bus_index));
     let output = parameters.value(OUTPUT).and_then(bus_index);
     let replace = parameters.value(OUTPUT_MODE) == Some(1);
+    let trigger_gain = TRIGGER_CONTROLS.cv_gain(context);
     let state = context.state();
     let mut player = state.player;
     #[cfg(feature = "profiling")]
@@ -520,6 +540,7 @@ fn play_block(context: &mut Callback<'_, Audio>, buses: &mut [f32], frames: usiz
         buses,
         frames,
         inputs,
+        trigger_gain,
         output,
         replace,
         state.output_buffers,
@@ -551,6 +572,7 @@ impl Plugin for HatLab {
     const DRAWING_IN_DRAM: bool = true;
     const PARAMETER_TEXT: bool = true;
     const PARAMETER_PRESETS: bool = true;
+    const MIDI: bool = true;
     const SERIALIZATION_IN_DRAM: bool = true;
     const SPECIFICATIONS: &'static [Specification] = &[
         Specification {
@@ -691,9 +713,8 @@ impl Plugin for HatLab {
         for (index, item) in globals.into_iter().enumerate() {
             metadata.set_parameter(index, item)?;
         }
-        let indices: [u8; GLOBALS] = core::array::from_fn(|index| index as u8);
-        metadata.add_page(Self::NAME, 0, &indices)?;
         let (layers, _) = specification_counts(specs)?;
+        TRIGGER_CONTROLS.add_common_page(metadata, Self::NAME)?;
         for (layer, names) in LAYER_PAGE_NAMES.iter().enumerate().take(layers) {
             let base = layer_base(layer);
             let (model, level, initial_controls) =
@@ -741,14 +762,14 @@ impl Plugin for HatLab {
         context: &mut Callback<'_, ParameterPreset>,
         writer: &mut JsonWriter<'_>,
     ) {
-        preset::serialise(context, writer, None);
+        preset::serialise(context, writer);
     }
 
     fn deserialise_parameters(
         context: &mut Callback<'_, ParameterPreset>,
         reader: &mut JsonReader<'_>,
     ) -> bool {
-        preset::deserialise(context, reader, None)
+        preset::deserialise(context, reader, flat_parameter_index)
     }
 
     fn parameter_string(
@@ -757,6 +778,9 @@ impl Plugin for HatLab {
         value: i32,
         output: &mut [c_char],
     ) -> i32 {
+        if let Some(length) = TRIGGER_CONTROLS.channel_text(parameter, value, output) {
+            return length;
+        }
         let layer_field = parameter_layer(parameter, context.state().layers);
         if parameter == RANDOMIZE_LAYERS as i32 || matches!(layer_field, Some((_, LAYER_RANDOMIZE)))
         {
@@ -804,6 +828,22 @@ impl Plugin for HatLab {
             label,
         );
         false
+    }
+
+    fn midi_message(context: &mut Callback<'_, Audio>, status: u8, note: u8, velocity: u8) {
+        if let Some((gain, open)) = TRIGGER_CONTROLS.midi_hit(context, status, note, velocity) {
+            let art = if open {
+                Articulation::Open
+            } else {
+                Articulation::Closed
+            };
+            let state = context.state_mut();
+            #[cfg(feature = "profiling")]
+            let trace = &mut state.meter.trace;
+            #[cfg(not(feature = "profiling"))]
+            let trace = &mut profile::PlaybackTrace::default();
+            state.player.trigger(art, state.output_buffers, gain, trace);
+        }
     }
 
     fn step(context: &mut Callback<'_, Audio>, buses: &mut [f32], frames: usize) {

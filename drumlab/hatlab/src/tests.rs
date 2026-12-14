@@ -314,7 +314,10 @@ fn new_instances_match_the_captured_patch_and_keep_routing_defaults() {
         let host = Host::new([layers, 6]);
         host.start_audio();
         assert_eq!(host.page(0).0, c"Hat Lab");
-        assert_eq!(&host.values[..GLOBALS], &[1, 2, 13, 1, 0, 29, 115, 500, 0]);
+        assert_eq!(
+            &host.values[..LEGACY_GLOBALS],
+            &[1, 2, 13, 1, 0, 29, 115, 500, 0]
+        );
         assert_eq!(
             &host.values[layer_base(0)..layer_base(1)],
             &[3, 0, 41, 0, 0, 1950, 89, 445, 282, 7750, 126]
@@ -617,5 +620,60 @@ fn randomize_resets_once_and_keeps_the_primary_metal_and_noise_roles() {
 
 #[test]
 fn grouped_parameter_presets_round_trip_alongside_flat_presets() {
-    preset_test_host::check_round_trip(|| Host::new([2, 2]), 2, false);
+    preset_test_host::check_round_trip(|| Host::new([2, 2]), 2, None);
+}
+
+#[test]
+fn midi_open_hat_uses_velocity_and_silent_closed_cv_still_chokes() {
+    let mut host = Host::new([2, 2]);
+    assert_eq!(host.finish(), [0, 2]);
+    let controls = TRIGGER_CONTROLS;
+    let open_note = controls.midi_open_trigger().unwrap();
+    let grayed = |index| preset_test_host::gray_state(index).unwrap().1;
+    assert!(grayed(open_note));
+    host.set(CLOSED_TRIGGER, 0);
+    assert!(!grayed(controls.cv_level()));
+    host.set(OPEN_TRIGGER, 0);
+    assert!(grayed(controls.cv_level()));
+    host.set(CLOSED_TRIGGER, 1);
+    host.set(OPEN_TRIGGER, 2);
+
+    host.set(controls.midi_channel(), 2);
+    assert!(!grayed(open_note));
+    let midi = factory().midi_message.unwrap();
+    let note = host.values[open_note] as u8;
+    unsafe { midi(host.base, 0x90, note, 64) };
+    assert_eq!(host.step(&[], &[]), [0.0; BLOCK]);
+    unsafe { midi(host.base, 0x91, note, 64) };
+    let open = host.wave(2);
+    let scale = playback::OUTPUT_VOLTS * (64.0 / 127.0);
+    assert_eq!(
+        host.step(&[], &[]),
+        core::array::from_fn(|frame| open[frame] * scale)
+    );
+    assert_eq!(host.label(), "Open 1000 ms");
+
+    host.set(controls.cv_level(), 0);
+    let choked = host.step(&[0], &[]);
+    let fade_frames = RATE as usize * 6 / 1000;
+    let fade_scale = (1.0 / fade_frames as f32) * scale;
+    for (frame, sample) in choked.into_iter().enumerate() {
+        let expected = host.wave(2)[BLOCK + frame] * (fade_frames - frame) as f32 * fade_scale;
+        assert!((sample - expected).abs() < 1.0e-6);
+    }
+    assert_eq!(host.label(), "Closed 500 ms");
+    for _ in 0..3 {
+        host.step(&[], &[]);
+    }
+    assert_eq!(host.step(&[], &[]), [0.0; BLOCK]);
+
+    host.set(controls.cv_level(), 50);
+    assert_eq!(
+        host.step(&[], &[0]),
+        core::array::from_fn(|frame| host.wave(2)[frame] * (playback::OUTPUT_VOLTS * 0.5))
+    );
+    host.set(controls.midi_trigger(), i16::from(note));
+    unsafe { midi(host.base, 0x91, note, 127) };
+    assert_eq!(host.label(), "Closed 500 ms");
+    assert!(WORK.with(Cell::get).is_none());
 }

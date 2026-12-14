@@ -19,6 +19,8 @@ mod random;
 mod render;
 #[path = "../../layered-drums/scope.rs"]
 mod scope;
+#[path = "../../layered-drums/trigger_controls.rs"]
+mod trigger_controls;
 #[cfg(not(feature = "profiling"))]
 mod profile {
     #[derive(Clone, Copy)]
@@ -75,7 +77,10 @@ const MASTER_DRIVE: usize = 4;
 const GAIN: usize = 5;
 const CUTOFF_OFF: i16 = 101;
 const RANDOMIZE_LAYERS: usize = 6;
-const GLOBALS: usize = 7;
+const LEGACY_GLOBALS: usize = 7;
+const TRIGGER_CONTROLS: trigger_controls::TriggerControls =
+    trigger_controls::TriggerControls::new(LEGACY_GLOBALS, false);
+const GLOBALS: usize = TRIGGER_CONTROLS.end();
 const CONTROLS: usize = 10;
 const LAYER_FIELDS: usize = LAYER_FIRST_CONTROL + CONTROLS;
 const LAYER_PREFIXES: [&[u8]; MAX_LAYERS] = [
@@ -533,6 +538,16 @@ fn model_index(layer: usize) -> usize {
     GLOBALS + LAYER_FIELDS * layer
 }
 
+// Flat presets stored the layer blocks immediately after the original common parameters.
+fn flat_parameter_index(index: usize, layers: usize) -> Option<usize> {
+    const LEGACY_LAYER_FIELDS: usize = 15;
+    let Some(offset) = index.checked_sub(LEGACY_GLOBALS) else {
+        return Some(index);
+    };
+    let layer = offset / LEGACY_LAYER_FIELDS;
+    (layer < layers).then(|| model_index(layer) + offset % LEGACY_LAYER_FIELDS)
+}
+
 fn layer_page_indices(layer: usize) -> [u8; LAYER_FIELDS] {
     let base = model_index(layer);
     core::array::from_fn(|slot| (base + slot) as u8)
@@ -614,6 +629,7 @@ fn restore_model_controls(context: &mut Callback<'_, Audio>) {
     if context.read_parameters().value(RANDOMIZE_LAYERS) == Some(1) {
         context.parameters().set(RANDOMIZE_LAYERS, 0);
     }
+    TRIGGER_CONTROLS.restore_graying(context);
     let state = context.state_mut();
     state.parameter_setup = ParameterSetup::Ready;
     state.dirty = true;
@@ -705,6 +721,9 @@ fn handle_parameter_change(context: &mut Callback<'_, Audio>, parameter: i32) {
         return;
     }
 
+    if TRIGGER_CONTROLS.parameter_changed(context, parameter) {
+        return;
+    }
     if parameter == RANDOMIZE_LAYERS as i32 {
         randomize_layers(context);
         return;
@@ -859,6 +878,7 @@ impl Plugin for KickLab {
     const PARAMETER_TEXT: bool = true;
     const PARAMETER_PRESETS: bool = true;
     const SERIALIZATION_IN_DRAM: bool = true;
+    const MIDI: bool = true;
     const AUDIO_WORKER_STACK_SIZE: u32 = 2048;
     const INITIALIZATION_IN_DRAM: bool = true;
     const DRAWING_IN_DRAM: bool = true;
@@ -1014,9 +1034,8 @@ impl Plugin for KickLab {
         for (index, item) in globals.into_iter().enumerate() {
             metadata.set_parameter(index, item)?;
         }
-        let indices: [u8; GLOBALS] = core::array::from_fn(|index| index as u8);
-        metadata.add_page(c"KickLab", 0, &indices)?;
         let layers = layer_count(specs)?;
+        TRIGGER_CONTROLS.add_common_page(metadata, Self::NAME)?;
         for (layer, names) in LAYER_PAGE_NAMES.iter().enumerate().take(layers) {
             let base = model_index(layer);
             let default_model = if layer == 0 { 1 } else { 0 };
@@ -1059,14 +1078,14 @@ impl Plugin for KickLab {
         context: &mut Callback<'_, ParameterPreset>,
         writer: &mut JsonWriter<'_>,
     ) {
-        preset::serialise(context, writer, None);
+        preset::serialise(context, writer);
     }
 
     fn deserialise_parameters(
         context: &mut Callback<'_, ParameterPreset>,
         reader: &mut JsonReader<'_>,
     ) -> bool {
-        preset::deserialise(context, reader, None)
+        preset::deserialise(context, reader, flat_parameter_index)
     }
 
     fn parameter_string(
@@ -1075,6 +1094,9 @@ impl Plugin for KickLab {
         value: i32,
         output: &mut [c_char],
     ) -> i32 {
+        if let Some(length) = TRIGGER_CONTROLS.channel_text(parameter, value, output) {
+            return length;
+        }
         let layer_field = parameter_layer(parameter, context.state().layers);
         if parameter == RANDOMIZE_LAYERS as i32 || matches!(layer_field, Some((_, LAYER_RANDOMIZE)))
         {
@@ -1118,6 +1140,12 @@ impl Plugin for KickLab {
                 .state_mut()
                 .meter
                 .record(profile::PARAMETER_CHANGED, elapsed);
+        }
+    }
+
+    fn midi_message(context: &mut Callback<'_, Audio>, status: u8, note: u8, velocity: u8) {
+        if let Some((gain, _)) = TRIGGER_CONTROLS.midi_hit(context, status, note, velocity) {
+            context.state_mut().player.trigger(gain);
         }
     }
 
@@ -1188,6 +1216,7 @@ impl Plugin for KickLab {
         let scheduled = cpu_cycle_count();
         let parameters = context.read_parameters();
         let trigger = parameters.value(TRIGGER).and_then(bus_index);
+        let trigger_gain = TRIGGER_CONTROLS.cv_gain(context);
         let output = parameters.value(OUTPUT).and_then(bus_index);
         let replace = parameters.value(OUTPUT_MODE) == Some(1);
         let mut player = context.state().player;
@@ -1198,6 +1227,7 @@ impl Plugin for KickLab {
             buses,
             frames,
             trigger,
+            trigger_gain,
             output,
             replace,
             &mut diagnostics,

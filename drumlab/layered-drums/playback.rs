@@ -160,11 +160,12 @@ impl PlaybackDiagnostics {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Hit {
     slot: usize,
     position: usize,
     length: usize,
+    output_scale: f32,
 }
 
 impl Hit {
@@ -172,14 +173,16 @@ impl Hit {
         slot: 0,
         position: 0,
         length: 0,
+        output_scale: OUTPUT_VOLTS,
     };
 
     // Passing the fields in registers lets the compiler emit direct stores.
     #[inline(never)]
-    fn set(&mut self, slot: usize, position: usize, length: usize) {
+    fn set(&mut self, slot: usize, position: usize, length: usize, output_scale: f32) {
         self.slot = slot;
         self.position = position;
         self.length = length;
+        self.output_scale = output_scale;
     }
 
     fn active(self) -> bool {
@@ -219,6 +222,7 @@ impl Player {
             slot,
             position: 0,
             length,
+            output_scale: OUTPUT_VOLTS,
         };
     }
 
@@ -250,26 +254,34 @@ impl Player {
         slots
     }
 
-    fn trigger(&mut self) {
+    pub fn trigger(&mut self, gain: f32) {
         if !self.has_waveform() {
             return;
         }
+        let output_scale = OUTPUT_VOLTS * gain;
         if let Some(voice) = self.voices.iter_mut().find(|voice| !voice.active()) {
             voice.set(
                 self.current.slot,
                 self.current.position,
                 self.current.length,
+                output_scale,
             );
         } else if !self.fading.active() {
             let Some(oldest) = self.voices.iter_mut().max_by_key(|voice| voice.position) else {
                 return;
             };
-            self.fading.set(oldest.slot, oldest.position, oldest.length);
+            self.fading.set(
+                oldest.slot,
+                oldest.position,
+                oldest.length,
+                oldest.output_scale,
+            );
             self.fade_remaining = self.fade_frames;
             oldest.set(
                 self.current.slot,
                 self.current.position,
                 self.current.length,
+                output_scale,
             );
         }
     }
@@ -280,6 +292,7 @@ impl Player {
         buses: &mut [f32],
         frames: usize,
         trigger: Option<usize>,
+        trigger_gain: f32,
         output: Option<usize>,
         replace: bool,
         diagnostics: &mut PlaybackDiagnostics,
@@ -294,10 +307,10 @@ impl Player {
                 .and_then(|index| buses.get(index + frame))
                 .copied()
                 .unwrap_or(0.0);
-            if gate_edge(voltage, &mut self.high, REARM_VOLTS) {
+            if gate_edge(voltage, &mut self.high, REARM_VOLTS) && trigger_gain > 0.0 {
                 self.mix(buffers, buses, output, start..frame, replace, diagnostics);
                 start = frame;
-                self.trigger();
+                self.trigger(trigger_gain);
             }
         }
         self.mix(buffers, buses, output, start..frames, replace, diagnostics);
@@ -326,11 +339,12 @@ impl Player {
                 let count = (voice.length - voice.position).min(length);
                 if count != 0 {
                     let end = voice.position + count;
+                    let scale = voice.output_scale;
                     let read = buffers
                         .with(voice.slot, |wave| {
                             let wave = wave.get(voice.position..end)?;
                             for (out, &sample) in samples.iter_mut().zip(wave) {
-                                *out += sample * OUTPUT_VOLTS;
+                                *out += sample * scale;
                             }
                             Some(())
                         })
@@ -346,7 +360,7 @@ impl Player {
                     .min(self.fade_remaining);
                 let end = hit.position + count;
                 let fade_remaining = self.fade_remaining;
-                let scale = OUTPUT_VOLTS / self.fade_frames as f32;
+                let scale = hit.output_scale / self.fade_frames as f32;
                 let read = buffers
                     .with(hit.slot, |wave| {
                         let wave = wave.get(hit.position..end)?;
@@ -448,18 +462,18 @@ mod tests {
             high: false,
         };
         player.publish(0, 100);
-        player.trigger();
+        player.trigger(1.0);
         assert_eq!(player.free_buffer(TEST_POOL_SIZE), Some(1));
         player.publish(1, 200);
-        player.trigger();
-        player.trigger();
+        player.trigger(1.0);
+        player.trigger(1.0);
         assert_eq!(player.free_buffer(TEST_POOL_SIZE), Some(2));
         assert_eq!(player.used_buffers(None), 2);
         assert_eq!(player.used_buffers(Some(1)), 2);
         assert_eq!(player.used_buffers(Some(2)), 3);
         player.publish(2, 300);
         for next in 3..TEST_POOL_SIZE {
-            player.trigger();
+            player.trigger(1.0);
             assert_eq!(player.free_buffer(TEST_POOL_SIZE), Some(next));
             player.publish(next, 300);
         }
@@ -469,6 +483,27 @@ mod tests {
         assert_eq!(player.voices[2].slot, 1);
         player.voices[0].position = 100;
         assert_eq!(player.free_buffer(TEST_POOL_SIZE), Some(0));
+    }
+
+    #[test]
+    fn stolen_voice_retains_its_gain_while_fading() {
+        let mut player = Player {
+            current: Hit::EMPTY,
+            voices: [Hit::EMPTY; VOICES],
+            fading: Hit::EMPTY,
+            fade_remaining: 0,
+            fade_frames: 96,
+            high: false,
+        };
+        player.publish(0, 100);
+        player.trigger(0.25);
+        player.voices[0].position = 1;
+        for _ in 1..=VOICES {
+            player.trigger(1.0);
+        }
+        assert_eq!(player.fading.output_scale, OUTPUT_VOLTS * 0.25);
+        assert_eq!(player.fade_remaining, 96);
+        assert_eq!(player.voices[0].output_scale, OUTPUT_VOLTS);
     }
 
     #[test]
@@ -509,7 +544,7 @@ mod tests {
                     }
                 }
                 if tick % 50 == 0 {
-                    player.trigger();
+                    player.trigger(1.0);
                     stale_hits += usize::from(edited != published);
                 }
             }

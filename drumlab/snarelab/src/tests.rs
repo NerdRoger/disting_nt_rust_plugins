@@ -214,10 +214,7 @@ impl Host {
             itc: 0,
         };
         unsafe { factory().calculate_requirements.unwrap()(&mut req, specs.as_ptr()) };
-        assert_eq!(
-            req.num_parameters as usize,
-            extra_control_index(layers as usize)
-        );
+        assert_eq!(req.num_parameters as usize, model_index(layers as usize));
         assert_eq!(
             req.dram as usize,
             (((buffers + layers) as usize) * render::max_frames(48_000)) * 4
@@ -360,8 +357,9 @@ fn metadata_keeps_layer_ordinals_across_specifications_and_restores_models() {
             MAX_OUTPUT_BUFFERS,
         ] {
             let mut host = Host::with_specs([layers as i32, buffers as i32]);
+            assert_eq!(host.values.len(), 6 + 15 * layers + 4);
             let second = model_index(1);
-            assert_eq!(&host.values[..GLOBALS], &[2, 14, 1, 0, -1, 0]);
+            assert_eq!(&host.values[..LEGACY_GLOBALS], &[2, 14, 1, 0, -1, 0]);
             assert_eq!(host.page_name(1), c"1-Two-Stage");
             assert_eq!(host.page_name(2), c"2-Reson. Wires");
             let expected: &[(Model, &[i16])] = &[
@@ -391,7 +389,7 @@ fn metadata_keeps_layer_ordinals_across_specifications_and_restores_models() {
             assert_eq!(host.values[RANDOMIZE_LAYERS], 0);
             assert_eq!(host.values[second + LAYER_FIRST_CONTROL], 2345);
             assert_eq!(host.page_name(2), c"2-Rim Shot");
-            let pages: Vec<_> = (0..=layers).map(|page| host.page(page)).collect();
+            let pages: Vec<_> = (1..=layers).map(|page| host.page(page)).collect();
             assert_eq!(pages[..reference.len()], reference);
             reference = pages;
         }
@@ -571,7 +569,7 @@ fn punch_layers_are_summed_before_shaping_and_clean_wires_are_added_after() {
     host.set(control_index(2, 5), 60);
     host.set(control_index(2, 9), 115);
     let scope = host.page(3).2;
-    assert_eq!(scope.last(), Some(&(extra_control_index(2) as u8)));
+    assert_eq!(scope.last(), Some(&(control_index(2, 9) as u8)));
     assert_eq!(host.values[control_index(2, 9)], 115);
     host.step([0.0; 4]);
     let (output, _) = host.finish();
@@ -592,41 +590,78 @@ fn punch_layers_are_summed_before_shaping_and_clean_wires_are_added_after() {
 
 #[test]
 fn grouped_parameter_presets_round_trip_alongside_flat_presets() {
-    preset_test_host::check_round_trip(|| Host::uninitialized(2), 2, true);
+    preset_test_host::check_round_trip(
+        || Host::uninitialized(2),
+        2,
+        Some(|values| old_flat_values(values, 2)),
+    );
+}
+
+fn old_flat_values(values: &[i16], layers: usize) -> Vec<i16> {
+    let mut flat = vec![0; 6 + 5 * 14 + layers];
+    flat[..6].copy_from_slice(&values[..6]);
+    for layer in 0..layers {
+        let block = 6 + 14 * layer;
+        let current = 10 + 15 * layer;
+        flat[block..block + 14].copy_from_slice(&values[current..current + 14]);
+        flat[6 + 5 * 14 + layer] = values[current + 14];
+    }
+    flat
 }
 
 #[test]
-fn preset_groups_attach_the_tenth_control_to_its_layer_across_specifications() {
+fn old_snare_presets_restore_controls_and_discard_unconfigured_layers() {
     use preset_test_host::{load, save, Token};
 
-    let (grouped, flat) = {
+    let (grouped, flat, flat_without_bank) = {
         let mut host = Host::new(3);
         host.set(model_index(1), Model::Rim as i16);
-        host.set(extra_control_index(1), 67);
-        host.set(extra_control_index(2), 83);
+        host.set(control_index(1, 9), 67);
+        host.set(control_index(2, 9), 83);
+        host.set(TRIGGER_CONTROLS.midi_channel(), 7);
 
         let mut grouped = vec![Token::Open];
         grouped.extend(save(&host));
+        // Older grouped presets wrote the inactive blocks without a tenth control.
+        for _ in 3..5 {
+            grouped.push(Token::Open);
+            grouped.extend([Token::Parameter(0); 14]);
+            grouped.push(Token::Close);
+        }
         grouped.push(Token::Close);
 
         let mut flat = vec![Token::Open];
         flat.extend((0..NT_parameterOffset()).map(|index| Token::Parameter(-(index as i16))));
-        flat.extend(
-            host.values[..extra_control_index(0)]
-                .iter()
-                .copied()
-                .map(Token::Parameter),
-        );
+        let values = old_flat_values(&host.values, 3);
+        flat.extend(values.into_iter().enumerate().map(|(index, value)| {
+            if (77..=78).contains(&index) {
+                Token::MappedParameter(value)
+            } else {
+                Token::Parameter(value)
+            }
+        }));
+        let mut flat_without_bank = flat[..1 + NT_parameterOffset() as usize + 76].to_vec();
+        flat_without_bank.push(Token::Close);
         flat.push(Token::Close);
-        (grouped, flat)
+        (grouped, flat, flat_without_bank)
     };
 
-    for (tokens, expected) in [(grouped, 67), (flat, 100)] {
+    for (tokens, expected, midi_channel, mapped) in [
+        (grouped, 67, 7, false),
+        (flat, 67, 0, true),
+        (flat_without_bank, 100, 0, false),
+    ] {
         let host = Host::uninitialized(2);
-        load(&host, tokens);
+        let restored = load(&host, tokens);
+        let expected_mappings = if mapped {
+            vec![NT_parameterOffset() + control_index(1, 9) as u32]
+        } else {
+            vec![]
+        };
+        assert_eq!(restored.mapped_parameters, expected_mappings);
         host.start_audio();
         assert_eq!(host.page_name(2), c"2-Rim Shot");
-        assert_eq!(host.values[extra_control_index(1)], expected);
-        assert_eq!(host.values[model_index(2)], Model::Rim as i16);
+        assert_eq!(host.values[control_index(1, 9)], expected);
+        assert_eq!(host.values[TRIGGER_CONTROLS.midi_channel()], midi_channel);
     }
 }

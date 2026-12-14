@@ -17,7 +17,7 @@ pub(crate) const LAYER_LEVEL_RANGE: [i16; 2] = [0, 100];
 
 pub(crate) type PageNameBytes = [u8; 15];
 
-static OFF_ON: EnumStrings<2> = EnumStrings::new([c"Off", c"On"]);
+pub(crate) static OFF_ON: EnumStrings<2> = EnumStrings::new([c"Off", c"On"]);
 
 pub(crate) const fn page_name_storage<const LAYERS: usize, const MODELS: usize>(
     model_names: &[&CStr; MODELS],

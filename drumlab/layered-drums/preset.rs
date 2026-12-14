@@ -1,4 +1,5 @@
 use crate::{Callback, GLOBALS, LAYER_FIELDS};
+use core::ops::Range;
 use distingnt_api::api::{
     json::{JsonReader, JsonWriter, PresetParameters},
     plugin::ParameterPreset,
@@ -13,32 +14,17 @@ pub(crate) enum ParameterSetup {
 
 struct Layout {
     offset: u32,
-    layers: u32,
-    reserved_layers: u32,
 }
 
 impl Layout {
-    fn new(offset: u32, layers: usize, reserved_layers: Option<usize>) -> Self {
-        Self {
-            offset,
-            layers: layers as u32,
-            reserved_layers: reserved_layers.unwrap_or(layers) as u32,
-        }
-    }
-
-    fn common(&self) -> core::ops::Range<u32> {
+    fn common(&self) -> Range<u32> {
         0..self.offset + GLOBALS as u32
     }
 
-    fn layer(&self, layer: u32, has_control_bank: bool) -> impl Iterator<Item = u32> {
-        let common_end = self.common().end;
+    fn layer(&self, layer: usize) -> Range<u32> {
         let width = LAYER_FIELDS as u32;
-        let first = common_end + layer * width;
-        // SnareLab allocates each legacy layer block even if it is inactive,
-        // with one extra control per configured layer after those blocks.
-        let extra = (has_control_bank && layer < self.layers)
-            .then_some(common_end + self.reserved_layers * width + layer);
-        (first..first + width).chain(extra)
+        let first = self.common().end + layer as u32 * width;
+        first..first + width
     }
 }
 
@@ -58,10 +44,10 @@ fn write_group(
 fn read_group(
     parameters: &mut PresetParameters<'_>,
     reader: &mut JsonReader<'_>,
-    mut indices: impl Iterator<Item = u32>,
+    mut indices: impl Iterator<Item = Option<u32>>,
 ) -> bool {
     while reader.more() {
-        if let Some(index) = indices.next() {
+        if let Some(index) = indices.next().flatten() {
             if !parameters.read_parameter(reader, index) {
                 return false;
             }
@@ -72,49 +58,51 @@ fn read_group(
     true
 }
 
-pub(crate) fn serialise(
-    context: &mut Callback<'_, ParameterPreset>,
-    writer: &mut JsonWriter<'_>,
-    reserved_layers: Option<usize>,
-) {
+pub(crate) fn serialise(context: &mut Callback<'_, ParameterPreset>, writer: &mut JsonWriter<'_>) {
     let layers = context.state().layers;
     let Some(mut parameters) = context.preset_parameters() else {
         return;
     };
-    let layout = Layout::new(parameters.parameter_offset(), layers, reserved_layers);
+    let layout = Layout {
+        offset: parameters.parameter_offset(),
+    };
     write_group(&mut parameters, writer, layout.common());
-    for layer in 0..layout.reserved_layers {
-        write_group(
-            &mut parameters,
-            writer,
-            layout.layer(layer, reserved_layers.is_some()),
-        );
+    for layer in 0..layers {
+        write_group(&mut parameters, writer, layout.layer(layer));
     }
 }
+
+// Map a legacy plugin-local ordinal to the current ordinal. None skips the value.
+type FlatParameterIndex = fn(usize, usize) -> Option<usize>;
 
 fn read_parameters(
     parameters: &mut PresetParameters<'_>,
     reader: &mut JsonReader<'_>,
     layers: usize,
-    reserved_layers: Option<usize>,
+    flat_parameter_index: FlatParameterIndex,
 ) -> bool {
     if !reader.begin_array() {
-        return read_group(parameters, reader, 0..parameters.parameter_count());
+        let offset = parameters.parameter_offset();
+        return read_group(
+            parameters,
+            reader,
+            (0..offset).map(Some).chain((0..).map(|index| {
+                flat_parameter_index(index, layers).map(|current| offset + current as u32)
+            })),
+        );
     }
 
-    let layout = Layout::new(parameters.parameter_offset(), layers, reserved_layers);
-    if !read_group(parameters, reader, layout.common()) {
+    let layout = Layout {
+        offset: parameters.parameter_offset(),
+    };
+    if !read_group(parameters, reader, layout.common().map(Some)) {
         return false;
     }
     let mut layer = 0;
     while reader.more() {
-        if layer < layout.reserved_layers {
+        if layer < layers {
             if !reader.begin_array()
-                || !read_group(
-                    parameters,
-                    reader,
-                    layout.layer(layer, reserved_layers.is_some()),
-                )
+                || !read_group(parameters, reader, layout.layer(layer).map(Some))
             {
                 return false;
             }
@@ -129,7 +117,7 @@ fn read_parameters(
 pub(crate) fn deserialise(
     context: &mut Callback<'_, ParameterPreset>,
     reader: &mut JsonReader<'_>,
-    reserved_layers: Option<usize>,
+    flat_parameter_index: FlatParameterIndex,
 ) -> bool {
     if !reader.begin_array() {
         return false;
@@ -144,7 +132,7 @@ pub(crate) fn deserialise(
     // can arrive before this callback, and the firmware may not notify again.
     context.state_mut().parameter_setup = ParameterSetup::Restoring;
     let restored = context.preset_parameters().is_some_and(|mut parameters| {
-        read_parameters(&mut parameters, reader, layers, reserved_layers)
+        read_parameters(&mut parameters, reader, layers, flat_parameter_index)
     });
     context.state_mut().parameter_setup = if restored {
         ParameterSetup::AwaitingAudio

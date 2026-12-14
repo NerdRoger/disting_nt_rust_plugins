@@ -8,6 +8,9 @@ mod preset_test_host;
 mod preset_tests;
 
 use super::*;
+use crate::trigger_controls::{
+    CV_LEVEL_DEFAULT, MIDI_CHANNEL_OFF, MIDI_TRIGGER_DEFAULT, MIDI_VELOCITY_DEFAULT,
+};
 use core::{cell::Cell, ptr};
 use distingnt_sys::{
     AudioWorker, NtAlgorithm, NtAlgorithmMemoryPtrs, NtAlgorithmRequirements, NtFactory, NtGlobals,
@@ -601,7 +604,64 @@ fn common_controls_have_stable_ordinals_at_every_layer_count() {
                 );
             }
         }
-        assert_eq!(host.values.len(), GLOBALS + 15 * count);
+        let midi = 7;
+        assert_eq!(host.values.len(), 11 + 15 * count);
+        assert_eq!(
+            host.page(0),
+            (
+                0,
+                11,
+                vec![
+                    0,
+                    (midi + 2) as u8,
+                    (midi + 1) as u8,
+                    midi as u8,
+                    (midi + 3) as u8,
+                    1,
+                    2,
+                    3,
+                    4,
+                    5,
+                    6
+                ]
+            )
+        );
+        let definition = unsafe { &*(*host.base).parameters.add(midi) };
+        assert_eq!(unsafe { CStr::from_ptr(definition.name) }, c"MIDI Trigger");
+        assert_eq!(
+            (definition.min, definition.max, definition.default),
+            (0, 127, 0)
+        );
+        let channel = unsafe { &*(*host.base).parameters.add(midi + 1) };
+        assert_eq!(unsafe { CStr::from_ptr(channel.name) }, c"MIDI Channel");
+        assert_eq!((channel.min, channel.max, channel.default), (0, 16, 0));
+        let cv_level = unsafe { &*(*host.base).parameters.add(midi + 2) };
+        assert_eq!(unsafe { CStr::from_ptr(cv_level.name) }, c"CV Level");
+        assert_eq!(
+            (cv_level.min, cv_level.max, cv_level.default, cv_level.unit),
+            (0, 100, 100, UNIT_PERCENT)
+        );
+        assert_eq!(cv_level.scaling, SCALING_NONE);
+        let midi_velocity = unsafe { &*(*host.base).parameters.add(midi + 3) };
+        assert_eq!(
+            unsafe { CStr::from_ptr(midi_velocity.name) },
+            c"MIDI Velocity"
+        );
+        assert_eq!(
+            (
+                midi_velocity.min,
+                midi_velocity.max,
+                midi_velocity.default,
+                midi_velocity.unit
+            ),
+            (0, 1, 1, UNIT_ENUM)
+        );
+        for (index, name) in [c"Off", c"On"].into_iter().enumerate() {
+            assert_eq!(
+                unsafe { CStr::from_ptr(*midi_velocity.enum_strings.add(index)) },
+                name
+            );
+        }
     }
 }
 
@@ -682,7 +742,7 @@ fn confirmed_global_randomize_selects_models_and_clears_layer_switches() {
     CYCLES.with(|cycles| cycles.set(1));
     let mut host = Host::uninitialized(MAX_LAYERS as i32);
     let action = RANDOMIZE_LAYERS;
-    assert_eq!(host.page(0), (0, 7, (0..GLOBALS as u8).collect::<Vec<_>>()));
+    assert_eq!(host.page(0).1, 11);
     let def = unsafe { *(*host.base).parameters.add(action) };
     assert_eq!(unsafe { CStr::from_ptr(def.name) }, c"Randomize Layers");
     assert_eq!(
@@ -1404,5 +1464,127 @@ fn synthesis_runs_only_for_layers_with_changed_patches() {
 
 #[test]
 fn grouped_parameter_presets_round_trip_alongside_flat_presets() {
-    preset_test_host::check_round_trip(|| Host::uninitialized(2), 2, false);
+    preset_test_host::check_round_trip(|| Host::uninitialized(2), 2, None);
+}
+
+#[test]
+fn cv_level_grays_out_with_no_trigger_and_keeps_its_value() {
+    let mut host = Host::uninitialized(2);
+    let level = TRIGGER_CONTROLS.cv_level();
+    let graying = |gray| Some((NT_parameterOffset() + level as u32, gray));
+
+    // Simulate a preset with no CV trigger and a saved level.
+    host.values[TRIGGER] = 0;
+    host.values[level] = 37;
+    host.start_audio();
+    assert_eq!(preset_test_host::gray_state(level), graying(true));
+    assert_eq!(host.values[level], 37);
+
+    host.set(TRIGGER, 1);
+    assert_eq!(preset_test_host::gray_state(level), graying(false));
+    assert_eq!(host.values[level], 37);
+    host.set(TRIGGER, 0);
+    assert_eq!(preset_test_host::gray_state(level), graying(true));
+    assert_eq!(host.values[level], 37);
+    assert!(WORK.with(Cell::get).is_none());
+}
+
+#[test]
+fn midi_trigger_matches_note_on_and_shares_cv_playback() {
+    let mut host = Host::new(1);
+    host.step([0.0; 4]);
+    let slot = host.complete();
+    host.step([0.0; 4]);
+    let midi = factory().midi_message.unwrap();
+    let first_block = core::array::from_fn(|frame| host.wave(slot, frame));
+    assert!(first_block.iter().any(|sample| *sample != 0.0));
+
+    let index = TRIGGER_CONTROLS.midi_trigger();
+    let channel = TRIGGER_CONTROLS.midi_channel();
+    let velocity_mode = TRIGGER_CONTROLS.midi_velocity();
+    let graying = |gray| Some((NT_parameterOffset() + index as u32, gray));
+    let velocity_graying = |gray| Some((NT_parameterOffset() + velocity_mode as u32, gray));
+    assert_eq!(preset_test_host::gray_state(index), graying(true));
+    assert_eq!(
+        preset_test_host::gray_state(velocity_mode),
+        velocity_graying(true)
+    );
+    unsafe { midi(host.base, 0x90, 0, 127) };
+    assert_eq!(host.step([0.0; 4]), [0.0; 4]);
+
+    for (value, expected) in [(0, c"Off"), (1, c"1"), (16, c"16")] {
+        let mut text = [0; PARAMETER_STRING_SIZE];
+        unsafe {
+            factory().parameter_string.unwrap()(
+                host.base,
+                channel as i32,
+                value,
+                text.as_mut_ptr(),
+            );
+            assert_eq!(CStr::from_ptr(text.as_ptr()), expected);
+        }
+    }
+    host.set(channel, 16);
+    assert_eq!(preset_test_host::gray_state(index), graying(false));
+    assert_eq!(
+        preset_test_host::gray_state(velocity_mode),
+        velocity_graying(false)
+    );
+    for (status, note, velocity) in [(0x8f, 0, 100), (0x9f, 0, 0), (0x9f, 1, 100), (0x90, 0, 100)] {
+        unsafe { midi(host.base, status, note, velocity) };
+        assert_eq!(host.step([0.0; 4]), [0.0; 4]);
+    }
+    unsafe { midi(host.base, 0x9f, 0, 127) };
+    assert_eq!(host.step([0.0; 4]), first_block);
+
+    // A weak CV pulse fires immediately at the selected level.
+    let cv_level = TRIGGER_CONTROLS.cv_level();
+    host.set(cv_level, 25);
+    let cv_wave = |host: &Host, frame| host.sample(slot, frame) * (playback::OUTPUT_VOLTS * 0.25);
+    let overlapping =
+        core::array::from_fn(|frame| host.wave(slot, frame + 4) + cv_wave(&host, frame));
+    assert_eq!(host.step([1.1, 0.0, 0.0, 0.0]), overlapping);
+
+    host.set(cv_level, 0);
+    host.set(index, 127);
+    host.set(channel, 1);
+    let quiet_velocity = 64;
+    let quiet_scale = playback::OUTPUT_VOLTS * (f32::from(quiet_velocity) / 127.0);
+    unsafe { midi(host.base, 0x90, 127, quiet_velocity) };
+    let retriggered = core::array::from_fn(|frame| {
+        host.wave(slot, frame + 8)
+            + cv_wave(&host, frame + 4)
+            + host.sample(slot, frame) * quiet_scale
+    });
+    assert_eq!(host.step([0.0; 4]), retriggered);
+
+    host.set(velocity_mode, 0);
+    unsafe {
+        midi(host.base, 0x90, 127, 0);
+        midi(host.base, 0x90, 127, 1);
+    }
+    let fixed_velocity = core::array::from_fn(|frame| {
+        host.wave(slot, frame + 12)
+            + cv_wave(&host, frame + 8)
+            + host.sample(slot, frame + 4) * quiet_scale
+            + host.wave(slot, frame)
+    });
+    assert_eq!(host.step([0.0; 4]), fixed_velocity);
+    host.set(channel, MIDI_CHANNEL_OFF);
+    assert_eq!(preset_test_host::gray_state(index), graying(true));
+    assert_eq!(
+        preset_test_host::gray_state(velocity_mode),
+        velocity_graying(true)
+    );
+    assert_eq!(host.values[index], 127);
+    assert_eq!(host.values[velocity_mode], 0);
+    unsafe { midi(host.base, 0x90, 127, 100) };
+    let tails = core::array::from_fn(|frame| {
+        host.wave(slot, frame + 16)
+            + cv_wave(&host, frame + 12)
+            + host.sample(slot, frame + 8) * quiet_scale
+            + host.wave(slot, frame + 4)
+    });
+    assert_eq!(host.step([5.0, 0.0, 0.0, 0.0]), tails);
+    assert!(WORK.with(Cell::get).is_none());
 }

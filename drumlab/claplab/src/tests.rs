@@ -296,9 +296,9 @@ fn fresh_instances_use_the_captured_patch_and_saved_instances_keep_their_setting
     ];
     for layers in MIN_LAYERS..=MAX_LAYERS {
         let host = Host::new(layers as i32);
-        assert_eq!(&host.values[..GLOBALS], &[1, 13, 1, 0, 0, 0]);
+        assert_eq!(&host.values[..LEGACY_GLOBALS], &[1, 13, 1, 0, 0, 0]);
         assert_eq!(host.values.len(), model_index(layers));
-        for (layer, values) in host.values[GLOBALS..]
+        for (layer, values) in host.values[GLOBALS..model_index(layers)]
             .chunks_exact(LAYER_FIELDS)
             .enumerate()
         {
@@ -309,13 +309,13 @@ fn fresh_instances_use_the_captured_patch_and_saved_instances_keep_their_setting
     let mut restored = Host::uninitialized(3);
     // Replay the captured preset with 909 in the first slot and its own routing.
     let saved = [startup[1], startup[0], startup[2]];
-    for (values, saved_layer) in restored.values[GLOBALS..]
+    for (values, saved_layer) in restored.values[GLOBALS..model_index(3)]
         .chunks_exact_mut(LAYER_FIELDS)
         .zip(saved)
     {
         values.copy_from_slice(&saved_layer);
     }
-    restored.values[..GLOBALS].copy_from_slice(&[5, 13, 0, 0, 0, 0]);
+    restored.values[..LEGACY_GLOBALS].copy_from_slice(&[5, 13, 0, 0, 0, 0]);
     let saved_values = restored.values.clone();
     restored.start_audio();
     assert_eq!(restored.values, saved_values);
@@ -573,5 +573,5 @@ fn rendering_an_edit_keeps_the_old_hit_and_trims_the_new_mix() {
 
 #[test]
 fn grouped_parameter_presets_round_trip_alongside_flat_presets() {
-    preset_test_host::check_round_trip(|| Host::uninitialized(2), 2, false);
+    preset_test_host::check_round_trip(|| Host::uninitialized(2), 2, None);
 }

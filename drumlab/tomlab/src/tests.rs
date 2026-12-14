@@ -299,12 +299,16 @@ fn factory_layers_and_ordinals_follow_the_configured_count() {
             let host = Host::with_specs([count, buffers]);
             host.start_audio();
             assert_eq!(
-                &host.values[..GLOBALS],
+                &host.values[..LEGACY_GLOBALS],
                 &[1, 13, 1, 0, CUTOFF_OFF, 0, -41, 0]
             );
             let (_, _, globals) = host.page(0);
             let names = [
                 c"Trigger",
+                c"CV Level",
+                c"MIDI Channel",
+                c"MIDI Trigger",
+                c"MIDI Velocity",
                 c"Output",
                 c"Output Mode",
                 c"Tune",
@@ -375,7 +379,11 @@ fn respecification_preserves_restored_values_and_clears_stale_actions() {
         host.set(model_index(0), Model::TwoHead as i16);
         host.set(control_index(0, 4), -35);
         host.set(TUNE, 5);
-        host.values.clone()
+        host.set(TRIGGER_CONTROLS.midi_channel(), 7);
+        host.set(TRIGGER_CONTROLS.midi_trigger(), 43);
+        host.set(TRIGGER_CONTROLS.cv_level(), 61);
+        host.set(TRIGGER_CONTROLS.midi_velocity(), 0);
+        host.values[..model_index(2)].to_vec()
     };
     values[RANDOMIZE_LAYERS] = 1;
     values[model_index(0) + LAYER_RANDOMIZE] = 1;
@@ -386,6 +394,7 @@ fn respecification_preserves_restored_values_and_clears_stale_actions() {
     assert_eq!(larger.values[model_index(0) + LAYER_RANDOMIZE], 0);
     assert_eq!(larger.values[control_index(0, 4)], -35);
     assert_eq!(larger.values[TUNE], 5);
+    assert_eq!(&larger.values[8..12], &[43, 7, 61, 0]);
     assert_eq!(larger.values[model_index(1)], Model::ModalDrum as i16);
 }
 
@@ -676,5 +685,5 @@ fn longest_delay_loop_fits_preallocated_scratch_at_every_sample_rate() {
 
 #[test]
 fn grouped_parameter_presets_round_trip_alongside_flat_presets() {
-    preset_test_host::check_round_trip(|| Host::uninitialized(3), 3, false);
+    preset_test_host::check_round_trip(|| Host::uninitialized(3), 3, None);
 }

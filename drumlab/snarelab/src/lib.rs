@@ -17,6 +17,8 @@ mod random;
 mod render;
 #[path = "../../layered-drums/scope.rs"]
 mod scope;
+#[path = "../../layered-drums/trigger_controls.rs"]
+mod trigger_controls;
 
 use distingnt_api::api::cpu_cycle_count;
 
@@ -60,11 +62,12 @@ const OUTPUT_MODE: usize = 2;
 const MASTER_DRIVE: usize = 3;
 const GAIN: usize = 4;
 const RANDOMIZE_LAYERS: usize = 5;
-const GLOBALS: usize = 6;
-const LEGACY_CONTROLS: usize = 9;
+const LEGACY_GLOBALS: usize = 6;
+const TRIGGER_CONTROLS: trigger_controls::TriggerControls =
+    trigger_controls::TriggerControls::new(LEGACY_GLOBALS, false);
+const GLOBALS: usize = TRIGGER_CONTROLS.end();
 const CONTROLS: usize = 10;
-const MAX_PAGE_FIELDS: usize = LAYER_FIRST_CONTROL + CONTROLS;
-const LAYER_FIELDS: usize = LAYER_FIRST_CONTROL + LEGACY_CONTROLS;
+const LAYER_FIELDS: usize = LAYER_FIRST_CONTROL + CONTROLS;
 const LAYER_PREFIXES: [&[u8]; MAX_LAYERS] = [b"L1: ", b"L2: ", b"L3: ", b"L4: ", b"L5: "];
 const MODEL_NAMES: [&CStr; 9] = [
     c"Off",
@@ -454,36 +457,36 @@ fn model_index(layer: usize) -> usize {
     GLOBALS + LAYER_FIELDS * layer
 }
 
-// Reserve the legacy blocks at their original addresses. The tenth control
-// lives in a fixed bank so neither old mappings nor respecification move it.
-fn extra_control_index(layer: usize) -> usize {
-    model_index(MAX_LAYERS) + layer
+fn flat_parameter_index(index: usize, layers: usize) -> Option<usize> {
+    const LEGACY_LAYER_COUNT: usize = 5;
+    const LEGACY_LAYER_FIELDS: usize = 14;
+    const LEGACY_BANK: usize = LEGACY_LAYER_COUNT * LEGACY_LAYER_FIELDS;
+
+    let Some(offset) = index.checked_sub(LEGACY_GLOBALS) else {
+        return Some(index);
+    };
+    // The old flat format had five fixed-width blocks, then one extra control
+    // for each configured layer. The firmware restores the entire entry at
+    // the returned index, including any mappings attached to it.
+    let (layer, field) = if offset < LEGACY_BANK {
+        (offset / LEGACY_LAYER_FIELDS, offset % LEGACY_LAYER_FIELDS)
+    } else {
+        (offset - LEGACY_BANK, LAYER_FIRST_CONTROL + CONTROLS - 1)
+    };
+    (layer < layers.min(LEGACY_LAYER_COUNT)).then(|| model_index(layer) + field)
 }
 
 fn control_index(layer: usize, slot: usize) -> usize {
-    if slot < LEGACY_CONTROLS {
-        model_index(layer) + LAYER_FIRST_CONTROL + slot
-    } else {
-        extra_control_index(layer)
-    }
+    model_index(layer) + LAYER_FIRST_CONTROL + slot
 }
 
-fn layer_page_indices(layer: usize) -> [u8; MAX_PAGE_FIELDS] {
+fn layer_page_indices(layer: usize) -> [u8; LAYER_FIELDS] {
     let base = model_index(layer);
-    core::array::from_fn(|slot| {
-        if slot < LAYER_FIELDS {
-            (base + slot) as u8
-        } else {
-            extra_control_index(layer) as u8
-        }
-    })
+    core::array::from_fn(|slot| (base + slot) as u8)
 }
 
 fn parameter_layer(parameter: i32, layers: usize) -> Option<(usize, usize)> {
     let parameter = usize::try_from(parameter).ok()?;
-    if let Some(layer) = parameter.checked_sub(extra_control_index(0)) {
-        return (layer < layers).then_some((layer, LAYER_FIELDS));
-    }
     let offset = parameter.checked_sub(GLOBALS)?;
     let layer = offset / LAYER_FIELDS;
     (layer < layers).then_some((layer, offset % LAYER_FIELDS))
@@ -552,6 +555,7 @@ fn restore_model_controls(context: &mut Callback<'_, Audio>) {
     if context.read_parameters().value(RANDOMIZE_LAYERS) == Some(1) {
         context.parameters().set(RANDOMIZE_LAYERS, 0);
     }
+    TRIGGER_CONTROLS.restore_graying(context);
     let state = context.state_mut();
     state.parameter_setup = ParameterSetup::Ready;
     state.dirty = true;
@@ -655,6 +659,9 @@ fn handle_parameter_change(context: &mut Callback<'_, Audio>, parameter: i32) {
         return;
     }
 
+    if TRIGGER_CONTROLS.parameter_changed(context, parameter) {
+        return;
+    }
     if parameter == RANDOMIZE_LAYERS as i32 {
         randomize_layers(context);
         return;
@@ -774,6 +781,7 @@ impl Plugin for SnareLab {
     const TAGS: u32 = TAG_INSTRUMENT;
     const PARAMETER_TEXT: bool = true;
     const PARAMETER_PRESETS: bool = true;
+    const MIDI: bool = true;
     const SERIALIZATION_IN_DRAM: bool = true;
     const AUDIO_WORKER_STACK_SIZE: u32 = 2048;
     const INITIALIZATION_IN_DRAM: bool = true;
@@ -795,9 +803,9 @@ impl Plugin for SnareLab {
         let layers = layer_count(specs)?;
         output_buffer_count(specs)?;
         Some(Configuration {
-            parameters: extra_control_index(layers),
+            parameters: model_index(layers),
             pages: layers + 1,
-            page_indices: GLOBALS + MAX_PAGE_FIELDS * layers,
+            page_indices: model_index(layers),
             regions: 0,
         })
     }
@@ -911,15 +919,14 @@ impl Plugin for SnareLab {
         for (index, item) in globals.into_iter().enumerate() {
             metadata.set_parameter(index, item)?;
         }
-        let indices: [u8; GLOBALS] = core::array::from_fn(|index| index as u8);
-        metadata.add_page(c"SnareLab", 0, &indices)?;
         let layers = layer_count(specs)?;
-        for (layer, names) in LAYER_PAGE_NAMES.iter().enumerate() {
+        TRIGGER_CONTROLS.add_common_page(metadata, Self::NAME)?;
+        for (layer, names) in LAYER_PAGE_NAMES.iter().take(layers).enumerate() {
             let base = model_index(layer);
             let model = match layer {
                 0 => Model::TwoStage,
                 1 => Model::ResonantWires,
-                2 if layers >= 3 => Model::Rim,
+                2 => Model::Rim,
                 _ => Model::Off,
             };
             metadata.set_parameter(
@@ -935,16 +942,12 @@ impl Plugin for SnareLab {
             )?;
             add_layer_controls(metadata, base)?;
             let controls = model.controls();
-            let slots = if layer < layers {
-                CONTROLS
-            } else {
-                LEGACY_CONTROLS
-            };
-            for slot in 0..slots {
-                let initial = controls.get(slot).map_or(
-                    if slot == LEGACY_CONTROLS { i16::MIN } else { 0 },
-                    |control| control.initial,
-                );
+            for slot in 0..CONTROLS {
+                let initial = controls
+                    .get(slot)
+                    .map_or(if slot == CONTROLS - 1 { i16::MIN } else { 0 }, |control| {
+                        control.initial
+                    });
                 metadata.set_parameter(
                     control_index(layer, slot),
                     definition(
@@ -957,10 +960,8 @@ impl Plugin for SnareLab {
                     ),
                 )?;
             }
-            if layer < layers {
-                let indices = layer_page_indices(layer);
-                metadata.add_named_page(names[model as usize], 1, &indices)?;
-            }
+            let indices = layer_page_indices(layer);
+            metadata.add_named_page(names[model as usize], 1, &indices)?;
         }
         Some(())
     }
@@ -969,14 +970,14 @@ impl Plugin for SnareLab {
         context: &mut Callback<'_, ParameterPreset>,
         writer: &mut JsonWriter<'_>,
     ) {
-        preset::serialise(context, writer, Some(MAX_LAYERS));
+        preset::serialise(context, writer);
     }
 
     fn deserialise_parameters(
         context: &mut Callback<'_, ParameterPreset>,
         reader: &mut JsonReader<'_>,
     ) -> bool {
-        preset::deserialise(context, reader, Some(MAX_LAYERS))
+        preset::deserialise(context, reader, flat_parameter_index)
     }
 
     fn parameter_string(
@@ -985,6 +986,9 @@ impl Plugin for SnareLab {
         value: i32,
         output: &mut [c_char],
     ) -> i32 {
+        if let Some(length) = TRIGGER_CONTROLS.channel_text(parameter, value, output) {
+            return length;
+        }
         let layer_field = parameter_layer(parameter, context.state().layers);
         if parameter == RANDOMIZE_LAYERS as i32 || matches!(layer_field, Some((_, LAYER_RANDOMIZE)))
         {
@@ -1044,6 +1048,12 @@ impl Plugin for SnareLab {
         false
     }
 
+    fn midi_message(context: &mut Callback<'_, Audio>, status: u8, note: u8, velocity: u8) {
+        if let Some((gain, _)) = TRIGGER_CONTROLS.midi_hit(context, status, note, velocity) {
+            context.state_mut().player.trigger(gain);
+        }
+    }
+
     fn step(context: &mut Callback<'_, Audio>, buses: &mut [f32], frames: usize) {
         match context.state().parameter_setup {
             ParameterSetup::AwaitingAudio => restore_model_controls(context),
@@ -1052,6 +1062,7 @@ impl Plugin for SnareLab {
         }
         let parameters = context.read_parameters();
         let trigger = parameters.value(TRIGGER).and_then(bus_index);
+        let trigger_gain = TRIGGER_CONTROLS.cv_gain(context);
         let output = parameters.value(OUTPUT).and_then(bus_index);
         let replace = parameters.value(OUTPUT_MODE) == Some(1);
         let mut player = context.state().player;
@@ -1062,6 +1073,7 @@ impl Plugin for SnareLab {
             buses,
             frames,
             trigger,
+            trigger_gain,
             output,
             replace,
             &mut diagnostics,
