@@ -858,7 +858,7 @@ impl Plugin for KickLab {
     type ExtraRegions = Resources;
 
     const GUID: u32 = multichar(b'A', b'T', b'k', b'l');
-    const NAME: &'static CStr = c"KickLab";
+    const NAME: &'static CStr = c"Kick Lab";
     const DESCRIPTION: &'static CStr = c"Layered kick drum prototype";
     const TAGS: u32 = TAG_INSTRUMENT;
     const PARAMETER_TEXT: bool = true;

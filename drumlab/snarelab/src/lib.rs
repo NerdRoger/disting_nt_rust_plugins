@@ -761,7 +761,7 @@ impl Plugin for SnareLab {
     type ExtraRegions = Resources;
 
     const GUID: u32 = multichar(b'A', b'T', b's', b'l');
-    const NAME: &'static CStr = c"SnareLab";
+    const NAME: &'static CStr = c"Snare Lab";
     const DESCRIPTION: &'static CStr = c"Layered snare drum";
     const TAGS: u32 = TAG_INSTRUMENT;
     const PARAMETER_TEXT: bool = true;
