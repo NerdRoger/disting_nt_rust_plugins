@@ -47,9 +47,9 @@ use distingnt_api::{
     *,
 };
 use layer_page::{
-    add_layer_controls, definition, page_name_storage, page_names, write_model_name,
-    write_randomize_label, write_text, PageNameBytes, LAYER_FIRST_CONTROL, LAYER_LEVEL, LAYER_MUTE,
-    LAYER_RANDOMIZE, LAYER_SOLO,
+    add_layer_controls, definition, layer_base, layer_page_indices, page_name_storage, page_names,
+    parameter_layer, write_model_name, write_randomize_label, write_text, PageNameBytes,
+    LAYER_FIRST_CONTROL, LAYER_LEVEL, LAYER_MUTE, LAYER_RANDOMIZE, LAYER_SOLO,
 };
 use models::{Model, CONTROLS, MODEL_NAMES};
 use player::Player;
@@ -176,11 +176,6 @@ fn specification_counts(specs: &[i32]) -> Option<(usize, usize)> {
         .then_some((count, buffers))
 }
 
-// Fixed-width records keep surviving layer parameters at the same ordinal.
-fn layer_base(layer: usize) -> usize {
-    GLOBALS + LAYER_FIELDS * layer
-}
-
 // Flat presets stored the layer blocks immediately after the original common parameters.
 fn flat_parameter_index(index: usize, layers: usize) -> Option<usize> {
     const LEGACY_LAYER_FIELDS: usize = 11;
@@ -189,17 +184,6 @@ fn flat_parameter_index(index: usize, layers: usize) -> Option<usize> {
     };
     let layer = offset / LEGACY_LAYER_FIELDS;
     (layer < layers).then(|| layer_base(layer) + offset % LEGACY_LAYER_FIELDS)
-}
-
-fn layer_page_indices(layer: usize) -> [u8; LAYER_FIELDS] {
-    let base = layer_base(layer);
-    core::array::from_fn(|field| (base + field) as u8)
-}
-
-fn parameter_layer(parameter: i32, layers: usize) -> Option<(usize, usize)> {
-    let offset = usize::try_from(parameter).ok()?.checked_sub(GLOBALS)?;
-    let layer = offset / LAYER_FIELDS;
-    (layer < layers).then_some((layer, offset % LAYER_FIELDS))
 }
 
 fn visible_fields(model: Model) -> usize {

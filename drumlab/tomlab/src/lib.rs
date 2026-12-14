@@ -51,9 +51,10 @@ use distingnt_api::{
     *,
 };
 use layer_page::{
-    add_layer_controls, definition, page_name_storage, page_names, write_model_name,
-    write_randomize_label, write_text, PageNameBytes, LAYER_FIRST_CONTROL, LAYER_LEVEL, LAYER_MUTE,
-    LAYER_RANDOMIZE, LAYER_SOLO,
+    add_layer_controls, definition, layer_base as model_index, layer_page_indices,
+    page_name_storage, page_names, parameter_layer, write_model_name, write_randomize_label,
+    write_text, PageNameBytes, LAYER_FIRST_CONTROL, LAYER_LEVEL, LAYER_MUTE, LAYER_RANDOMIZE,
+    LAYER_SOLO,
 };
 use playback::Player;
 use preset::ParameterSetup;
@@ -309,10 +310,6 @@ fn output_buffer_count(specs: &[i32]) -> Option<usize> {
     playback::output_buffer_count(&OUTPUT_BUFFERS_SPECIFICATION, *specs.get(1)?)
 }
 
-fn model_index(layer: usize) -> usize {
-    GLOBALS + LAYER_FIELDS * layer
-}
-
 // Flat presets stored the layer blocks immediately after the original common parameters.
 fn flat_parameter_index(index: usize, layers: usize) -> Option<usize> {
     const LEGACY_LAYER_FIELDS: usize = 16;
@@ -332,16 +329,6 @@ fn cutoff_hz(value: i16) -> i16 {
 
 fn control_index(layer: usize, slot: usize) -> usize {
     model_index(layer) + LAYER_FIRST_CONTROL + slot
-}
-
-fn layer_page_indices(layer: usize) -> [u8; LAYER_FIELDS] {
-    core::array::from_fn(|field| (model_index(layer) + field) as u8)
-}
-
-fn parameter_layer(parameter: i32, layers: usize) -> Option<(usize, usize)> {
-    let offset = usize::try_from(parameter).ok()?.checked_sub(GLOBALS)?;
-    let layer = offset / LAYER_FIELDS;
-    (layer < layers).then_some((layer, offset % LAYER_FIELDS))
 }
 
 #[derive(Clone, Copy)]

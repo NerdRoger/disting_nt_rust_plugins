@@ -1,5 +1,6 @@
 use core::ffi::{c_char, CStr};
 
+use crate::{GLOBALS, LAYER_FIELDS};
 use distingnt_api::{
     api::{
         metadata::{Definition, EnumStrings, Name},
@@ -18,6 +19,24 @@ pub(crate) const LAYER_LEVEL_RANGE: [i16; 2] = [0, 100];
 pub(crate) type PageNameBytes = [u8; 15];
 
 pub(crate) static OFF_ON: EnumStrings<2> = EnumStrings::new([c"Off", c"On"]);
+
+// Plugin-local indices. The preset code adds the firmware's parameter offset.
+pub(crate) fn layer_base(layer: usize) -> usize {
+    GLOBALS + LAYER_FIELDS * layer
+}
+
+pub(crate) fn layer_page_indices(layer: usize) -> [u8; LAYER_FIELDS] {
+    let base = layer_base(layer);
+    core::array::from_fn(|field| (base + field) as u8)
+}
+
+pub(crate) fn parameter_layer(parameter: i32, layers: usize) -> Option<(usize, usize)> {
+    let offset = usize::try_from(parameter)
+        .ok()?
+        .checked_sub(layer_base(0))?;
+    let layer = offset / LAYER_FIELDS;
+    (layer < layers).then_some((layer, offset % LAYER_FIELDS))
+}
 
 pub(crate) const fn page_name_storage<const LAYERS: usize, const MODELS: usize>(
     model_names: &[&CStr; MODELS],

@@ -1,4 +1,4 @@
-use crate::{Callback, GLOBALS, LAYER_FIELDS};
+use crate::{layer_page::layer_base, Callback};
 use core::ops::Range;
 use distingnt_api::api::{
     json::{JsonReader, JsonWriter, PresetParameters},
@@ -18,20 +18,18 @@ struct Layout {
 
 impl Layout {
     fn common(&self) -> Range<u32> {
-        0..self.offset + GLOBALS as u32
+        0..self.offset + layer_base(0) as u32
     }
 
     fn layer(&self, layer: usize) -> Range<u32> {
-        let width = LAYER_FIELDS as u32;
-        let first = self.common().end + layer as u32 * width;
-        first..first + width
+        self.offset + layer_base(layer) as u32..self.offset + layer_base(layer + 1) as u32
     }
 }
 
 fn write_group(
     parameters: &mut PresetParameters<'_>,
     writer: &mut JsonWriter<'_>,
-    indices: impl Iterator<Item = u32>,
+    indices: Range<u32>,
 ) {
     writer.open_array();
     for index in indices {
@@ -75,23 +73,28 @@ pub(crate) fn serialise(context: &mut Callback<'_, ParameterPreset>, writer: &mu
 // Map a legacy plugin-local ordinal to the current ordinal. None skips the value.
 type FlatParameterIndex = fn(usize, usize) -> Option<usize>;
 
-fn read_parameters(
+fn read_flat_parameters(
     parameters: &mut PresetParameters<'_>,
     reader: &mut JsonReader<'_>,
     layers: usize,
     flat_parameter_index: FlatParameterIndex,
 ) -> bool {
-    if !reader.begin_array() {
-        let offset = parameters.parameter_offset();
-        return read_group(
-            parameters,
-            reader,
-            (0..offset).map(Some).chain((0..).map(|index| {
-                flat_parameter_index(index, layers).map(|current| offset + current as u32)
-            })),
-        );
-    }
+    let offset = parameters.parameter_offset();
+    let plugin_indices = (0..)
+        .map(|index| flat_parameter_index(index, layers).map(|current| offset + current as u32));
+    read_group(
+        parameters,
+        reader,
+        (0..offset).map(Some).chain(plugin_indices),
+    )
+}
 
+// The caller has entered the common array.
+fn read_grouped_parameters(
+    parameters: &mut PresetParameters<'_>,
+    reader: &mut JsonReader<'_>,
+    layers: usize,
+) -> bool {
     let layout = Layout {
         offset: parameters.parameter_offset(),
     };
@@ -132,7 +135,13 @@ pub(crate) fn deserialise(
     // can arrive before this callback, and the firmware may not notify again.
     context.state_mut().parameter_setup = ParameterSetup::Restoring;
     let restored = context.preset_parameters().is_some_and(|mut parameters| {
-        read_parameters(&mut parameters, reader, layers, flat_parameter_index)
+        // A grouped preset begins with the common array. Probing a flat
+        // preset leaves its first value available for the flat reader.
+        if reader.begin_array() {
+            read_grouped_parameters(&mut parameters, reader, layers)
+        } else {
+            read_flat_parameters(&mut parameters, reader, layers, flat_parameter_index)
+        }
     });
     context.state_mut().parameter_setup = if restored {
         ParameterSetup::AwaitingAudio
