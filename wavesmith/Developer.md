@@ -314,28 +314,23 @@ Boundary 01, Curve 02, through Curve N and Boundary 00. The shared seam is shown
 twice; each active interior boundary appears once. The last segment returns to
 Boundary 00 in both the parameter page and custom editor.
 
-All 32 boundary and 32 curve parameter definitions remain allocated. Boundaries
-00..N-1 and Curves 01..N are enabled; later slots are grayed out and omitted from
-the Waveform page. Hiding rows does not remove those slots from the algorithm's
-parameter list, so other host views may still show their names. Unused values
-are saved by ordinal just like active ones. Shrinking and expanding Segments via
-respecification preserves those edits, as well as surviving voice controls.
-Randomize/preset/zero-curve actions operate on active segments only. Fresh
-instances default to the same sampled sine boundaries as Reshape → Sine for
-their chosen segment count, with unused boundaries and all curves initially zero.
+WaveSmith registers Boundaries 00..N-1 and Curves 01..N. Reducing Segments removes
+the trailing controls and their settings. Randomize/preset/zero-curve actions
+operate on the configured segments. Fresh instances default to the same sampled
+sine boundaries as Reshape → Sine for their chosen segment count, with all curves
+initially zero.
 The parameter-reading path starts from blank waveform storage, so it does not
 recalculate the default sine before loading the current host parameter values.
 
 Segment count stays fixed for each instance. Editor selection and the worker's
 boundary analysis use that specification; there is no live Segments parameter
-or modulation target. Gray flags are set once per instance,
-including for omitted waveform parameters. Normal waveform edits queue background
-rebuilding and retain the shared audio crossfade.
+or modulation target. Normal waveform edits queue background rebuilding and
+retain the shared audio crossfade.
 
 Five shared pages (Oscillator, Output, Morph, Reshape, Waveform) plus N configured
 voice pages give 6..29 plugin pages, or 7..30 including firmware Common. Page order
 is Oscillator, Output, Morph, Reshape, voices, Waveform. Underlying parameter order
-is fixed shared controls, fixed waveform controls, then the variable voice tail.
+is shared controls, waveform controls, MIDI envelope, then voice controls.
 
 ## Rendering
 
@@ -506,18 +501,20 @@ parameter ordinals changed once. Earlier instances, presets and mappings are
 not migrated automatically. Removing Active also changes the per-voice stride
 from six parameters to five; add a fresh instance when testing this build.
 
-There are 19 original shared controls, then 64 fixed waveform controls, followed
-by two fixed MIDI envelope controls (Attack at 83, Release at 84), then five
-parameters per configured voice. Waveform ordinals still start at 19; voices now
-start at 85. Totals are 85 + 5 * Voices (90..205 parameters), independent of
-Segments. Attack/Release appear on Oscillator after Level; their fixed allocation
-before the variable voice block keeps their identities stable on respecification.
-Upgrading from the earlier voice block at 83 requires a fresh instance; saved
-voice values and mappings are not automatically migrated.
-Changing either specification preserves all shared/waveform ordinals and all
-surviving voice ordinals. Removed voice settings are discarded by the host;
-appended voices receive their defaults. Inactive waveform settings remain
-allocated and stored even while omitted from the parameter page.
+The parameter table starts with 19 shared controls, then two waveform controls
+per configured segment, two MIDI envelope controls, and five controls per
+configured voice. The total is 21 + 2 * Segments + 5 * Voices. Changing Segments
+moves the live envelope and voice ordinals.
+
+API 17 parameter presets save a common group (including the firmware parameters
+and MIDI envelope), a waveform group, and one group per voice. The reader also
+accepts the previous flat format with 64 waveform slots, Attack at 83, Release
+at 84, and voices starting at 85. It translates those slots into the receiving
+layout using the firmware's parameter decoder, which carries mappings along with
+values. Groups and waveform controls beyond the receiving specification are
+skipped. The earlier prototype with the voice block at 83 used a different
+layout. Verify live Respecify on the target firmware separately from preset
+save and load.
 
 Six-table banks and waveform work buffers remain shared. Small oscillator, pan
 and input-cache arrays retain their preallocated 24-slot capacity. Voices limits
@@ -703,8 +700,9 @@ These are ARM32 layout figures, including metadata, derived from compiler type
 sizes and the framework allocation layout. Metadata already scaled with voices
 before this change and still does. DRAM and DTC **data requests** remain zero;
 SRAM holds the data above. Factory static-data requirements are unchanged. Code
-placement in DRAM is separate from these data requests. Fewer segments reduce
-page-index storage but not the fixed waveform parameter count or DSP buffers.
+placement in DRAM is separate from these data requests. In this revision, fewer
+segments reduced page-index storage while the waveform parameter count and DSP
+buffers had fixed capacities.
 
 Normal code sections: ITC 19,636 -> 19,022 bytes (-614), DRAM code 9,800 -> 9,736
 bytes (-64). The callback's own stack frame is 552 -> 528 bytes; the constructor's

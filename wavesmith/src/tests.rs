@@ -1,5 +1,7 @@
 //! Native host harness: exercise the exported factory rather than only DSP helpers.
 extern crate std;
+#[path = "preset_tests.rs"]
+mod preset_tests;
 use super::*;
 use core::{ffi::c_char, ptr};
 use distingnt_sys::{
@@ -48,6 +50,30 @@ fn segment_parameter(segment: usize, field: usize) -> usize {
     editor_parameter(n, segment, field).expect("invalid editor control")
 }
 
+fn segments() -> usize {
+    CURRENT_SEGMENTS.with(Cell::get)
+}
+
+fn voice_pitch_parameter(voice: usize) -> usize {
+    super::voice_pitch_parameter(segments(), voice)
+}
+
+fn voice_transpose_parameter(voice: usize) -> usize {
+    super::voice_transpose_parameter(segments(), voice)
+}
+
+fn voice_fine_parameter(voice: usize) -> usize {
+    super::voice_fine_parameter(segments(), voice)
+}
+
+fn voice_pan_parameter(voice: usize) -> usize {
+    super::voice_pan_parameter(segments(), voice)
+}
+
+fn voice_midi_group_parameter(voice: usize) -> usize {
+    super::voice_midi_group_parameter(segments(), voice)
+}
+
 struct Instance {
     base: *mut NtAlgorithm,
     layout: Layout,
@@ -85,7 +111,7 @@ impl Instance {
             f.calculate_requirements.unwrap()(&mut req, specs.as_ptr());
             assert_eq!(
                 req.num_parameters as usize,
-                VOICE_START + specified as usize * VOICE_PARAMETERS
+                21 + n as usize * 2 + specified as usize * VOICE_PARAMETERS
             );
             let config = Wavesmith::configuration(&specs).unwrap();
             let payload = core::mem::size_of::<State>()
@@ -114,16 +140,9 @@ impl Instance {
                 specs.as_ptr(),
             );
             assert!(!base.is_null());
-            let mut values: Vec<_> = (0..req.num_parameters as usize)
+            let values: Vec<_> = (0..req.num_parameters as usize)
                 .map(|i| (*(*base).parameters.add(i)).default)
                 .collect();
-            for boundary in 1..dsp::MAX_SEGMENTS {
-                values[boundary_parameter(boundary)] = if boundary < n as usize {
-                    dsp::default_level(boundary, n as usize)
-                } else {
-                    0
-                };
-            }
             (*base).v = values.as_ptr();
             CURRENT.with(|current| current.set(base));
             CURRENT_SEGMENTS.with(|current| current.set(n as usize));
@@ -248,8 +267,8 @@ fn every_segment_count_builds_complete_metadata_and_shared_seam() {
                     PITCH as u8,
                     FINE as u8,
                     LEVEL as u8,
-                    MIDI_ATTACK as u8,
-                    MIDI_RELEASE as u8
+                    midi_attack_parameter(segments()) as u8,
+                    midi_release_parameter(segments()) as u8
                 ]
             );
             for (index, page_name, expected_names) in [
@@ -345,11 +364,8 @@ fn every_segment_count_builds_complete_metadata_and_shared_seam() {
                     std::format!("Boundary {boundary:02}")
                 );
             }
-            for segment in 0..dsp::MAX_SEGMENTS {
-                assert_eq!(
-                    references[curve_parameter(segment)],
-                    usize::from(segment < n as usize)
-                );
+            for segment in 0..n as usize {
+                assert_eq!(references[curve_parameter(segment)], 1);
             }
             assert_eq!(references[WAVEFORM_START], 2);
             assert_eq!(references[RANDOMIZE_ALL], 1);
@@ -759,18 +775,7 @@ fn fixed_twenty_four_voices_have_shared_routing_and_grouped_voice_pages() {
                     GLOBALS + 2 + MAX_VOICES * VOICE_PARAMETERS + n as usize * 2
                 );
                 for (p, references) in seen.into_iter().enumerate() {
-                    assert_eq!(
-                        references,
-                        if p == WAVEFORM_START {
-                            2
-                        } else if (WAVEFORM_START..MIDI_ATTACK).contains(&p)
-                            && (p - WAVEFORM_START) / 2 >= n as usize
-                        {
-                            0
-                        } else {
-                            1
-                        }
-                    );
+                    assert_eq!(references, if p == WAVEFORM_START { 2 } else { 1 });
                 }
                 for voice in 0..voices {
                     let page = &*pages.pages.add(voice + 4);
@@ -895,7 +900,7 @@ fn midi_gates_the_specified_pool_ignores_cv_and_restores_cv_when_off() {
     const FRAMES: usize = 24;
     for voices in 1..=MAX_VOICES {
         let mut instance = Instance::with_voices(8, voices as i32);
-        instance.change(MIDI_RELEASE, 25); // Explicit timing fixture, independent of defaults.
+        instance.change(midi_release_parameter(segments()), 25); // Explicit timing fixture, independent of defaults.
         instance.change(OUTPUT_MODE, 1);
         instance.change(MIDI_CHANNEL, 2);
         instance.change(PITCH, 0);
@@ -1810,7 +1815,7 @@ unsafe extern "C" fn NT_algorithmIndex(base: *const NtAlgorithm) -> i32 {
 }
 #[no_mangle]
 unsafe extern "C" fn NT_parameterOffset() -> u32 {
-    0
+    preset_tests::parameter_offset()
 }
 #[no_mangle]
 unsafe extern "C" fn NT_setParameterGrayedOut(_: u32, p: u32, gray: bool) {
@@ -1877,7 +1882,7 @@ unsafe extern "C" fn NT_drawShapeF(kind: u8, x0: f32, y0: f32, x1: f32, y1: f32,
 fn shared_midi_output_normalizes_independent_notes_with_the_existing_gate_fades() {
     for voices in [1, 4, 8] {
         let mut mixed = Instance::with_voices(8, voices);
-        mixed.change(MIDI_RELEASE, 25);
+        mixed.change(midi_release_parameter(segments()), 25);
         mixed.change(OUTPUT_MODE, 1);
         mixed.change(MIDI_CHANNEL, 1);
         for voice in 0..voices {
@@ -1888,7 +1893,7 @@ fn shared_midi_output_normalizes_independent_notes_with_the_existing_gate_fades(
         let mut references: Vec<_> = (0..voices)
             .map(|voice| {
                 let mut mono = Instance::new(8);
-                mono.change(MIDI_RELEASE, 25);
+                mono.change(midi_release_parameter(segments()), 25);
                 mono.change(OUTPUT_MODE, 1);
                 mono.change(MIDI_CHANNEL, 1);
                 mono.midi(0x90, 60 + voice as u8, 100);
@@ -1998,7 +2003,7 @@ fn persistence_metadata(instance: &Instance) -> Vec<String> {
         let pages = &*(*instance.base).parameter_pages;
         assert_eq!(
             pages.num_pages as usize,
-            (instance.values.len() - VOICE_START) / VOICE_PARAMETERS + 5
+            (instance.values.len() - voice_start(segments())) / VOICE_PARAMETERS + 5
         );
         for i in 0..pages.num_pages as usize {
             let page = &*pages.pages.add(i);
@@ -2064,7 +2069,11 @@ fn midi_grays_only_cv_controls_and_restores_them_without_resetting_values() {
         let original = instance.values.clone();
         let mut samples = [0.0; LAST_BUS * 24];
         instance.render(&mut samples);
-        let mut expected = std::vec![(PITCH, false), (MIDI_ATTACK, true), (MIDI_RELEASE, true)];
+        let mut expected = std::vec![
+            (PITCH, false),
+            (midi_attack_parameter(segments()), true),
+            (midi_release_parameter(segments()), true)
+        ];
         for voice in 0..voices as usize {
             expected.push((voice_pitch_parameter(voice), false));
             expected.push((voice_midi_group_parameter(voice), true));
@@ -2105,8 +2114,8 @@ fn restored_midi_mode_grays_controls_on_first_audio_callback() {
         let calls = calls.borrow();
         assert_eq!(calls.len(), 3 + 10 * 3);
         assert!(calls.iter().all(|&(p, gray)| gray
-            == !(p == MIDI_ATTACK
-                || p == MIDI_RELEASE
+            == !(p == midi_attack_parameter(segments())
+                || p == midi_release_parameter(segments())
                 || (0..MAX_VOICES).any(|v| p == voice_midi_group_parameter(v)))));
         assert!(!calls.iter().any(|&(p, _)| p == FINE || p == LEVEL));
     });
@@ -2537,9 +2546,9 @@ fn voice_respecification_preserves_all_shared_waveform_and_surviving_voice_value
             }
             assert_eq!(
                 new.values.len(),
-                VOICE_START + new_voices as usize * VOICE_PARAMETERS
+                voice_start(segments()) + new_voices as usize * VOICE_PARAMETERS
             );
-            for parameter in WAVEFORM_START..VOICE_START {
+            for parameter in WAVEFORM_START..voice_start(segments()) {
                 assert_eq!(old.values[parameter], new.values[parameter]);
             }
         }
@@ -3016,7 +3025,7 @@ fn grouped_layout_has_none_and_ten_individual_defaults_then_none() {
         let instance = Instance::configured(segments, MAX_VOICES as i32);
         let config = Wavesmith::configuration(&[MAX_VOICES as i32, segments]).unwrap();
         assert_eq!(config.pages, 29);
-        assert_eq!(config.parameters, 205);
+        assert_eq!(config.parameters, 141 + segments as usize * 2);
         assert!(config.parameters <= 256 && config.pages <= 31);
         for voice in 0..MAX_VOICES {
             let group = voice_midi_group_parameter(voice);
@@ -3038,7 +3047,7 @@ fn grouped_layout_has_none_and_ten_individual_defaults_then_none() {
 #[test]
 fn unequal_groups_skip_empty_slots_and_share_notes_bend_and_release() {
     let mut instance = Instance::with_voices(8, 7);
-    instance.change(MIDI_RELEASE, 25); // Explicit timing fixture, independent of defaults.
+    instance.change(midi_release_parameter(segments()), 25); // Explicit timing fixture, independent of defaults.
     instance.change(MIDI_CHANNEL, 1);
     instance.change(OUTPUT_MODE, 1);
     instance.change(RIGHT_OUTPUT, 14);
@@ -3102,7 +3111,7 @@ fn unequal_groups_skip_empty_slots_and_share_notes_bend_and_release() {
 #[test]
 fn shared_group_gates_advance_once_even_with_five_and_two_members() {
     let mut instance = Instance::with_voices(8, 7);
-    instance.change(MIDI_RELEASE, 25); // Explicit timing fixture, independent of defaults.
+    instance.change(midi_release_parameter(segments()), 25); // Explicit timing fixture, independent of defaults.
     instance.change(MIDI_CHANNEL, 1);
     instance.change(OUTPUT_MODE, 1);
     for voice in 0..7 {
@@ -3166,7 +3175,7 @@ fn shared_group_gates_advance_once_even_with_five_and_two_members() {
 #[test]
 fn live_group_reassignment_and_none_changes_leave_other_members_playing() {
     let mut instance = Instance::with_voices(8, 3);
-    instance.change(MIDI_RELEASE, 25); // Explicit timing fixture, independent of defaults.
+    instance.change(midi_release_parameter(segments()), 25); // Explicit timing fixture, independent of defaults.
     instance.change(MIDI_CHANNEL, 1);
     instance.change(OUTPUT_MODE, 1);
     instance.change(voice_midi_group_parameter(2), 1);
@@ -3324,7 +3333,7 @@ fn voices_specification_creates_only_requested_parameters_pages_and_processing_s
     );
     for voices in 1..=MAX_VOICES {
         let mut instance = Instance::with_specified_voices(voices as i32);
-        let config = Wavesmith::configuration(&[voices as i32, 8]).unwrap();
+        let config = Wavesmith::configuration(&[voices as i32, DEFAULT_SEGMENTS as i32]).unwrap();
         assert_eq!(
             (config.parameters, config.pages),
             (85 + voices * 5, 5 + voices)
@@ -3341,7 +3350,6 @@ fn voices_specification_creates_only_requested_parameters_pages_and_processing_s
         assert_eq!(context.state().voices, voices);
         assert!(context.state().grayed_for_midi.is_some());
         assert!(context.state().grayed_for_stereo.is_some());
-        assert!(context.state().waveform_grayed);
         GRAY_CALLS
             .with(|calls| assert!(calls.borrow().iter().all(|&(p, _)| p < config.parameters)));
         GRAY_CALLS.with(|calls| calls.borrow_mut().clear());
@@ -3387,129 +3395,6 @@ fn voices_specification_creates_only_requested_parameters_pages_and_processing_s
     for invalid in [-1, 0, 25, 32] {
         assert!(Wavesmith::configuration(&[invalid, 8]).is_none());
     }
-}
-
-#[test]
-fn segment_specification_hides_unused_rows_but_keeps_them_allocated_and_grayed() {
-    for segments in 2..=32 {
-        for voices in [1, 3, 24] {
-            let mut instance = Instance::configured(segments, voices);
-            let config = Wavesmith::configuration(&[voices, segments]).unwrap();
-            assert_eq!(config.parameters, 85 + voices as usize * 5);
-            assert_eq!(
-                config.page_indices,
-                GLOBALS + 2 + voices as usize * 5 + segments as usize * 2 + 1
-            );
-            let pages = unsafe { &*(*instance.base).parameter_pages };
-            let waveform = unsafe { &*(*pages).pages.add(voices as usize + 4) };
-            let rows = unsafe {
-                core::slice::from_raw_parts(waveform.params, waveform.num_params as usize)
-            };
-            assert_eq!(rows.len(), 2 * segments as usize + 1);
-            assert_eq!(rows.last().copied(), Some(WAVEFORM_START as u8));
-            for i in 0..32 {
-                assert_eq!(
-                    rows.contains(&(curve_parameter(i) as u8)),
-                    i < segments as usize
-                );
-                assert_eq!(
-                    rows.contains(&(boundary_parameter(i) as u8)),
-                    i < segments as usize
-                );
-                let curve = unsafe { &*(*instance.base).parameters.add(curve_parameter(i)) };
-                assert!(
-                    !curve.name.is_null(),
-                    "hidden slots still need valid metadata"
-                );
-            }
-            unsafe { Callback::<Audio>::from_raw(instance.base) }
-                .state_mut()
-                .waveform_grayed = false;
-            GRAY_CALLS.with(|calls| calls.borrow_mut().clear());
-            instance.render(&mut [0.0; LAST_BUS * 24]);
-            GRAY_CALLS.with(|calls| {
-                let calls = calls.borrow();
-                for i in 0..32 {
-                    assert!(calls.contains(&(curve_parameter(i), i >= segments as usize)));
-                    assert!(calls.contains(&(boundary_parameter(i), i >= segments as usize)));
-                }
-            });
-            GRAY_CALLS.with(|calls| calls.borrow_mut().clear());
-            instance.render(&mut [0.0; LAST_BUS * 24]);
-            GRAY_CALLS.with(|calls| assert!(calls.borrow().is_empty()));
-        }
-    }
-}
-
-#[test]
-fn both_specifications_preserve_all_surviving_ordinals_values_and_waveform_tail() {
-    for old_segments in 2..=32 {
-        let mut old = Instance::configured(old_segments, 3);
-        for (i, value) in old.values.iter_mut().enumerate() {
-            let d = unsafe { &*(*old.base).parameters.add(i) };
-            *value = d.min + (i % (d.max as i32 - d.min as i32 + 1) as usize) as i16;
-        }
-        for new_segments in 2..=32 {
-            for voices in [1, 3, 24] {
-                let mut new = Instance::configured(new_segments, voices);
-                let retained = old.values.len().min(new.values.len());
-                new.values[..retained].copy_from_slice(&old.values[..retained]);
-                for i in 0..retained {
-                    let a = unsafe { CStr::from_ptr((*(*old.base).parameters.add(i)).name) };
-                    let b = unsafe { CStr::from_ptr((*(*new.base).parameters.add(i)).name) };
-                    assert_eq!(
-                        a, b,
-                        "segments {old_segments}->{new_segments}, voices {voices}, parameter {i}"
-                    );
-                    assert_eq!(
-                        parameter_prefix(&old, i as i32),
-                        parameter_prefix(&new, i as i32)
-                    );
-                    assert_eq!(old.values[i], new.values[i]);
-                }
-                assert_eq!(
-                    &old.values[WAVEFORM_START..VOICE_START],
-                    &new.values[WAVEFORM_START..VOICE_START]
-                );
-                let wave = read_wave(new_segments as usize, |p| new.values.get(p).copied());
-                assert_eq!(
-                    wave.segment_sample(new_segments as usize - 1, 1.0),
-                    wave.segment_sample(0, 0.0)
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn hidden_wave_parameters_do_not_change_audio_and_return_after_respecification() {
-    let mut a = Instance::configured(2, 1);
-    let mut b = Instance::configured(2, 1);
-    a.change(OUTPUT_MODE, 1);
-    b.change(OUTPUT_MODE, 1);
-    let mut x = [0.0; LAST_BUS * 24];
-    let mut y = x;
-    for _ in 0..300 {
-        a.render(&mut x);
-        b.render(&mut y);
-        assert_eq!(x, y);
-    }
-    a.change(boundary_parameter(31), -90);
-    a.change(curve_parameter(31), 85);
-    for _ in 0..200 {
-        a.render(&mut x);
-        b.render(&mut y);
-        assert_eq!(x, y);
-    }
-    let mut expanded = Instance::configured(32, 1);
-    expanded.values.copy_from_slice(&a.values);
-    let wave = read_wave(32, |p| expanded.values.get(p).copied());
-    assert_eq!(wave.boundaries[31], -90);
-    assert_eq!(wave.curves[31], 85);
-    for _ in 0..300 {
-        expanded.render(&mut x);
-    }
-    assert!(x.iter().all(|x| x.is_finite()));
 }
 
 #[test]
@@ -3630,7 +3515,7 @@ fn factory_defaults_allocate_ten_notes_and_later_voices_join_only_when_assigned(
 #[test]
 fn midi_tuning_setup_only_runs_for_sounding_voices_including_release_tails() {
     let mut instance = Instance::configured(8, 24);
-    instance.change(MIDI_RELEASE, 25); // Explicit timing fixture, independent of defaults.
+    instance.change(midi_release_parameter(segments()), 25); // Explicit timing fixture, independent of defaults.
     instance.change(MIDI_CHANNEL, 1);
     let mut samples = [0.0; LAST_BUS * 24];
     for _ in 0..200 {
@@ -3766,15 +3651,18 @@ fn reshape_confirmation_labels_are_non_mutating_and_actions_reset_after_completi
 fn envelope_metadata_is_midi_only_and_cv_audio_is_unchanged() {
     let mut a = Instance::new(8);
     let mut b = Instance::new(8);
-    for (parameter, maximum, default) in [(MIDI_ATTACK, 500, 5), (MIDI_RELEASE, 1000, 500)] {
+    for (parameter, maximum, default) in [
+        (midi_attack_parameter(segments()), 500, 5),
+        (midi_release_parameter(segments()), 1000, 500),
+    ] {
         let d = unsafe { &*(*a.base).parameters.add(parameter) };
         assert_eq!(
             (d.min, d.max, d.default, d.unit),
             (1, maximum, default, UNIT_MS)
         );
     }
-    a.change(MIDI_ATTACK, 500);
-    a.change(MIDI_RELEASE, 1000);
+    a.change(midi_attack_parameter(segments()), 500);
+    a.change(midi_release_parameter(segments()), 1000);
     let mut x = [0.0; LAST_BUS * 24];
     let mut y = x;
     for _ in 0..300 {
@@ -3790,8 +3678,8 @@ fn envelope_metadata_is_midi_only_and_cv_audio_is_unchanged() {
 fn restored_envelope_values_apply_before_the_first_midi_note_and_release_tail_stops() {
     let mut instance = Instance::new(8);
     instance.values[MIDI_CHANNEL] = 1;
-    instance.values[MIDI_ATTACK] = 500;
-    instance.values[MIDI_RELEASE] = 1000;
+    instance.values[midi_attack_parameter(segments())] = 500;
+    instance.values[midi_release_parameter(segments())] = 1000;
     instance.change(OUTPUT_MODE, 1);
     instance.midi(0x90, 60, 100);
     let mut samples = [0.0; LAST_BUS * 24];
@@ -3822,7 +3710,7 @@ fn restored_envelope_values_apply_before_the_first_midi_note_and_release_tail_st
 #[test]
 fn midi_single_note_release_is_audible_and_is_not_undone_by_level_control() {
     let mut instance = Instance::new(8);
-    instance.change(MIDI_RELEASE, 25); // Explicit timing fixture, independent of defaults.
+    instance.change(midi_release_parameter(segments()), 25); // Explicit timing fixture, independent of defaults.
     instance.change(MIDI_CHANNEL, 1);
     instance.change(OUTPUT_MODE, 1);
     for i in 0..8 {
@@ -3860,8 +3748,8 @@ fn midi_attacks_and_long_releases_use_batched_playback_for_all_group_members() {
         }
         instance.change(OUTPUT_MODE, 1);
         instance.change(RIGHT_OUTPUT, 14);
-        instance.change(MIDI_ATTACK, 500);
-        instance.change(MIDI_RELEASE, 1000);
+        instance.change(midi_attack_parameter(segments()), 500);
+        instance.change(midi_release_parameter(segments()), 1000);
         instance.change(MIDI_CHANNEL, 1);
         let mut samples = [0.0; LAST_BUS * 24];
         for _ in 0..300 {

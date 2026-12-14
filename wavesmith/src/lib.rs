@@ -5,6 +5,7 @@
 mod dsp;
 mod levels;
 mod midi;
+mod preset;
 mod stereo;
 #[cfg(feature = "profiling")]
 mod telemetry;
@@ -17,7 +18,7 @@ use distingnt_api::api::{
     json::{JsonReader, JsonWriter, Reader},
     metadata::{Definition, EnumStrings},
     parameters::{Audio, ReadOnly, Ui},
-    plugin::{Configuration, Context, Metadata, Plugin, Specification},
+    plugin::{Configuration, Context, Metadata, ParameterPreset, Plugin, Specification},
     state_memory::Sram,
 };
 use distingnt_api::*;
@@ -59,9 +60,15 @@ const GLOBALS: usize = 19;
 const VOICE_PARAMETERS: usize = 5;
 const MAX_VOICES: usize = 24;
 const WAVEFORM_START: usize = GLOBALS;
-const MIDI_ATTACK: usize = WAVEFORM_START + dsp::MAX_SEGMENTS * 2;
-const MIDI_RELEASE: usize = MIDI_ATTACK + 1;
-const VOICE_START: usize = MIDI_RELEASE + 1;
+const fn midi_attack_parameter(segments: usize) -> usize {
+    WAVEFORM_START + segments * 2
+}
+const fn midi_release_parameter(segments: usize) -> usize {
+    midi_attack_parameter(segments) + 1
+}
+const fn voice_start(segments: usize) -> usize {
+    midi_release_parameter(segments) + 1
+}
 const VOICE_PAGE_NAMES: [&CStr; MAX_VOICES] = [
     c"Voice 1",
     c"Voice 2",
@@ -100,21 +107,21 @@ static MIDI_CHANNELS: EnumStrings<18> = EnumStrings::new([
 static MIDI_VOICE_GROUPS: EnumStrings<11> = EnumStrings::new([
     c"None", c"1", c"2", c"3", c"4", c"5", c"6", c"7", c"8", c"9", c"10",
 ]);
-const fn voice_pitch_parameter(voice: usize) -> usize {
-    VOICE_START + voice * VOICE_PARAMETERS
+const fn voice_pitch_parameter(segments: usize, voice: usize) -> usize {
+    voice_start(segments) + voice * VOICE_PARAMETERS
 }
-const fn voice_transpose_parameter(voice: usize) -> usize {
-    voice_pitch_parameter(voice) + 1
+const fn voice_transpose_parameter(segments: usize, voice: usize) -> usize {
+    voice_pitch_parameter(segments, voice) + 1
 }
-const fn voice_fine_parameter(voice: usize) -> usize {
-    voice_pitch_parameter(voice) + 2
+const fn voice_fine_parameter(segments: usize, voice: usize) -> usize {
+    voice_pitch_parameter(segments, voice) + 2
 }
 
-const fn voice_pan_parameter(voice: usize) -> usize {
-    voice_pitch_parameter(voice) + 3
+const fn voice_pan_parameter(segments: usize, voice: usize) -> usize {
+    voice_pitch_parameter(segments, voice) + 3
 }
-const fn voice_midi_group_parameter(voice: usize) -> usize {
-    voice_pitch_parameter(voice) + 4
+const fn voice_midi_group_parameter(segments: usize, voice: usize) -> usize {
+    voice_pitch_parameter(segments, voice) + 4
 }
 const fn default_group(voice: usize) -> u8 {
     if voice < midi::GROUP_COUNT {
@@ -132,26 +139,32 @@ const fn default_group_value(voice: usize) -> i16 {
 }
 #[inline(never)]
 fn group_parameters(
+    segments: usize,
     voices: usize,
     p: &distingnt_api::api::parameters::Parameters<'_, ReadOnly>,
 ) -> [u8; MAX_VOICES] {
-    read_groups(voices, |index| p.value(index))
+    read_groups(segments, voices, |index| p.value(index))
 }
 #[inline(never)]
 fn enabled_parameters(
+    segments: usize,
     voices: usize,
     midi: bool,
     p: &distingnt_api::api::parameters::Parameters<'_, ReadOnly>,
 ) -> [bool; MAX_VOICES] {
-    enabled_voices(voices, midi, |index| p.value(index))
+    enabled_voices(segments, voices, midi, |index| p.value(index))
 }
 
-fn read_groups(voices: usize, value: impl Fn(usize) -> Option<i16>) -> [u8; MAX_VOICES] {
+fn read_groups(
+    segments: usize,
+    voices: usize,
+    value: impl Fn(usize) -> Option<i16>,
+) -> [u8; MAX_VOICES] {
     core::array::from_fn(|voice| {
         if voice >= voices {
             return midi::NO_GROUP;
         }
-        let group = value(voice_midi_group_parameter(voice))
+        let group = value(voice_midi_group_parameter(segments, voice))
             .unwrap_or(default_group_value(voice))
             .clamp(0, midi::GROUP_COUNT as i16);
         if group == 0 {
@@ -184,6 +197,7 @@ fn output_routing(value: impl Fn(usize) -> Option<i16>) -> stereo::Routing {
 }
 
 fn enabled_voices(
+    segments: usize,
     voices: usize,
     midi: bool,
     value: impl Fn(usize) -> Option<i16>,
@@ -192,7 +206,8 @@ fn enabled_voices(
     if output_routing(&value).enabled() {
         for (voice, on) in enabled.iter_mut().take(voices).enumerate() {
             *on = !midi
-                || value(voice_midi_group_parameter(voice)).unwrap_or(default_group_value(voice))
+                || value(voice_midi_group_parameter(segments, voice))
+                    .unwrap_or(default_group_value(voice))
                     > 0;
         }
     }
@@ -427,7 +442,7 @@ struct State {
     profiling: Profiling,
     count: usize,
     voices: usize,
-    waveform_grayed: bool,
+    restoring_parameters: bool,
     sample_rate: f32,
     ui: ui::UiState,
     random_seed: u32,
@@ -552,28 +567,6 @@ type Callback<'a, Mode> = Context<
 >;
 struct Wavesmith;
 
-fn sync_segment_graying(context: &mut Callback<'_, Audio>) {
-    if context.state().waveform_grayed {
-        return;
-    }
-    let count = context.state().count;
-    // Publish before host calls so synchronous reentry cannot repeat setup.
-    context.state_mut().waveform_grayed = true;
-    let mut parameters = context.parameters();
-    let mut applied = true;
-    for segment in 0..dsp::MAX_SEGMENTS {
-        applied &= parameters
-            .gray(curve_parameter(segment), segment >= count)
-            .is_some();
-        applied &= parameters
-            .gray(boundary_parameter(segment), segment >= count)
-            .is_some();
-    }
-    if !applied {
-        context.state_mut().waveform_grayed = false;
-    }
-}
-
 fn sync_midi_parameter_graying(context: &mut Callback<'_, Audio>) {
     let midi = context
         .read_parameters()
@@ -586,17 +579,22 @@ fn sync_midi_parameter_graying(context: &mut Callback<'_, Audio>) {
     }
     // Publish before calling the host so synchronous reentry cannot repeat it.
     context.state_mut().grayed_for_midi = Some(midi);
+    let segments = context.state().count;
     let voices = context.state().voices;
     let mut parameters = context.parameters();
     let mut applied = parameters.gray(PITCH, midi).is_some();
-    applied &= parameters.gray(MIDI_ATTACK, !midi).is_some();
-    applied &= parameters.gray(MIDI_RELEASE, !midi).is_some();
+    applied &= parameters
+        .gray(midi_attack_parameter(segments), !midi)
+        .is_some();
+    applied &= parameters
+        .gray(midi_release_parameter(segments), !midi)
+        .is_some();
     for voice in 0..voices {
         applied &= parameters
-            .gray(voice_pitch_parameter(voice), midi)
+            .gray(voice_pitch_parameter(segments, voice), midi)
             .is_some();
         applied &= parameters
-            .gray(voice_midi_group_parameter(voice), !midi)
+            .gray(voice_midi_group_parameter(segments, voice), !midi)
             .is_some();
     }
     if !applied {
@@ -605,19 +603,19 @@ fn sync_midi_parameter_graying(context: &mut Callback<'_, Audio>) {
 }
 
 fn sync_parameter_graying(context: &mut Callback<'_, Audio>) {
-    sync_segment_graying(context);
     sync_midi_parameter_graying(context);
     let stereo = output_routing(|p| context.read_parameters().value(p)).stereo();
     if context.state().grayed_for_stereo == Some(stereo) {
         return;
     }
     context.state_mut().grayed_for_stereo = Some(stereo);
+    let segments = context.state().count;
     let voices = context.state().voices;
     let mut parameters = context.parameters();
     let mut applied = true;
     for voice in 0..voices {
         applied &= parameters
-            .gray(voice_pan_parameter(voice), !stereo)
+            .gray(voice_pan_parameter(segments, voice), !stereo)
             .is_some();
     }
     if !applied {
@@ -750,6 +748,7 @@ impl Plugin for Wavesmith {
     const INITIALIZATION_IN_DRAM: bool = true;
     const DRAWING_IN_DRAM: bool = true;
     const PRESETS: bool = true;
+    const PARAMETER_PRESETS: bool = true;
     const SERIALIZATION_IN_DRAM: bool = true;
     const MIDI: bool = true;
     const MIDI_SYSEX: bool = cfg!(feature = "profiling");
@@ -758,11 +757,11 @@ impl Plugin for Wavesmith {
     fn configuration(specs: &[i32]) -> Option<Configuration> {
         let voices = voice_count(specs)?;
         let segments = segment_count(specs)?;
-        let parameters = VOICE_START + voices * VOICE_PARAMETERS;
+        let parameters = voice_start(segments) + voices * VOICE_PARAMETERS;
         Some(Configuration {
             parameters,
             pages: 5 + voices,
-            page_indices: GLOBALS + 2 + voices * VOICE_PARAMETERS + segments * 2 + 1,
+            page_indices: parameters + 1,
             regions: voices,
         })
     }
@@ -793,7 +792,7 @@ impl Plugin for Wavesmith {
                 profiling: Profiling::default(),
                 count: segments,
                 voices: voices,
-                waveform_grayed: false,
+                restoring_parameters: false,
                 sample_rate: rate as f32,
                 ui: ui::UiState::new(),
                 random_seed: 0x9e37_79b9 ^ rate ^ voices as u32,
@@ -825,7 +824,7 @@ impl Plugin for Wavesmith {
 
     fn metadata(specs: &[i32], metadata: &mut Metadata<'_>) -> Option<()> {
         let voices = voice_count(specs)?;
-        let n = segment_count(specs)?;
+        let segments = segment_count(specs)?;
         for (index, d) in [
             (
                 LEFT_OUTPUT,
@@ -842,11 +841,11 @@ impl Plugin for Wavesmith {
             (PITCH, definition(c"Pitch", 0, 127, 48, UNIT_MIDI_NOTE)),
             (FINE, definition(c"Fine tune", -100, 100, 0, UNIT_CENTS)),
             (
-                MIDI_ATTACK,
+                midi_attack_parameter(segments),
                 definition(c"Attack", 1, 500, midi::ATTACK_DEFAULT, UNIT_MS),
             ),
             (
-                MIDI_RELEASE,
+                midi_release_parameter(segments),
                 definition(c"Release", 1, 1000, midi::RELEASE_DEFAULT, UNIT_MS),
             ),
             (SMOOTHING, definition(c"Smoothing", 0, 100, 0, UNIT_PERCENT)),
@@ -871,8 +870,8 @@ impl Plugin for Wavesmith {
                 PITCH as u8,
                 FINE as u8,
                 LEVEL as u8,
-                MIDI_ATTACK as u8,
-                MIDI_RELEASE as u8,
+                midi_attack_parameter(segments) as u8,
+                midi_release_parameter(segments) as u8,
             ],
         )?;
         metadata.add_page(
@@ -905,22 +904,22 @@ impl Plugin for Wavesmith {
             ],
         )?;
         for (voice, &page_name) in VOICE_PAGE_NAMES.iter().take(voices).enumerate() {
-            let cv = voice_pitch_parameter(voice);
+            let cv = voice_pitch_parameter(segments, voice);
             metadata.set_parameter(
                 cv,
                 definition(c"Pitch CV", 0, LAST_BUS as i16, 1, UNIT_CV_INPUT)?,
             )?;
-            let transpose = voice_transpose_parameter(voice);
-            let fine = voice_fine_parameter(voice);
+            let transpose = voice_transpose_parameter(segments, voice);
+            let fine = voice_fine_parameter(segments, voice);
             metadata.set_parameter(
                 transpose,
                 definition(c"Transpose", -48, 48, 0, UNIT_SEMITONES)?,
             )?;
             metadata.set_parameter(fine, definition(c"Fine tune", -100, 100, 0, UNIT_CENTS)?)?;
-            let pan = voice_pan_parameter(voice);
+            let pan = voice_pan_parameter(segments, voice);
             metadata.set_parameter(pan, definition(c"Pan", 0, 100, 50, UNIT_PERCENT)?)?;
             metadata.set_parameter(
-                voice_midi_group_parameter(voice),
+                voice_midi_group_parameter(segments, voice),
                 Definition::new(
                     c"MIDI Voice Group",
                     0,
@@ -940,31 +939,23 @@ impl Plugin for Wavesmith {
                     transpose as u8,
                     fine as u8,
                     pan as u8,
-                    voice_midi_group_parameter(voice) as u8,
+                    voice_midi_group_parameter(segments, voice) as u8,
                 ],
             )?;
         }
-        for (i, name) in BOUNDARY_NAMES
-            .iter()
-            .enumerate()
-            .take(dsp::MAX_SEGMENTS - 1)
-        {
+        for (i, name) in BOUNDARY_NAMES.iter().enumerate().take(segments - 1) {
             metadata.set_parameter(
                 boundary_parameter(i + 1),
                 definition(
                     name,
                     -100,
                     100,
-                    if i + 1 < n {
-                        dsp::default_level(i + 1, n)
-                    } else {
-                        0
-                    },
+                    dsp::default_level(i + 1, segments),
                     UNIT_PERCENT,
                 )?,
             )?;
         }
-        for (i, name) in CURVE_NAMES.iter().enumerate().take(dsp::MAX_SEGMENTS) {
+        for (i, name) in CURVE_NAMES.iter().enumerate().take(segments) {
             metadata.set_parameter(
                 curve_parameter(i),
                 definition(name, -100, 100, 0, UNIT_PERCENT)?,
@@ -977,7 +968,7 @@ impl Plugin for Wavesmith {
                 c"Boundary 00",
                 -100,
                 100,
-                dsp::default_level(0, n),
+                dsp::default_level(0, segments),
                 UNIT_PERCENT,
             )?,
         )?;
@@ -1029,25 +1020,33 @@ impl Plugin for Wavesmith {
                 Some(MIDI_CHANNELS.table()),
             )?,
         )?;
-        // All waveform controls are fixed; voice pages vary with the specification.
         // Walk the shape in time order, repeating Boundary 00 at the end.
         let mut indices = [0u8; dsp::MAX_SEGMENTS * 2 + 1];
         *indices.first_mut()? = WAVEFORM_START as u8;
-        for segment in 0..n {
+        for segment in 0..segments {
             *indices.get_mut(segment * 2 + 1)? = curve_parameter(segment) as u8;
             *indices.get_mut(segment * 2 + 2)? =
-                editor_parameter(n, segment, 1).unwrap_or(WAVEFORM_START) as u8;
+                editor_parameter(segments, segment, 1).unwrap_or(WAVEFORM_START) as u8;
         }
-        metadata.add_page(c"Waveform", 6, indices.get(..n * 2 + 1)?)?;
+        metadata.add_page(c"Waveform", 6, indices.get(..segments * 2 + 1)?)?;
         Some(())
     }
 
     fn parameter_changed(context: &mut Callback<'_, Audio>, parameter: i32) {
-        sync_segment_graying(context);
-        if parameter == MIDI_ATTACK as i32 || parameter == MIDI_RELEASE as i32 {
+        if context.state().restoring_parameters {
+            return;
+        }
+        let segments = context.state().count;
+        if parameter == midi_attack_parameter(segments) as i32
+            || parameter == midi_release_parameter(segments) as i32
+        {
             let p = context.read_parameters();
-            let attack = p.value(MIDI_ATTACK).unwrap_or(midi::ATTACK_DEFAULT);
-            let release = p.value(MIDI_RELEASE).unwrap_or(midi::RELEASE_DEFAULT);
+            let attack = p
+                .value(midi_attack_parameter(segments))
+                .unwrap_or(midi::ATTACK_DEFAULT);
+            let release = p
+                .value(midi_release_parameter(segments))
+                .unwrap_or(midi::RELEASE_DEFAULT);
             context.state_mut().midi.set_envelope(attack, release);
             return;
         }
@@ -1059,6 +1058,7 @@ impl Plugin for Wavesmith {
                 .unwrap_or(0)
                 .clamp(0, 17) as u8;
             let enabled = enabled_parameters(
+                segments,
                 context.state().voices,
                 setting != 0,
                 &context.read_parameters(),
@@ -1126,12 +1126,14 @@ impl Plugin for Wavesmith {
         let Ok(parameter) = usize::try_from(parameter) else {
             return 0;
         };
+        let segments = _context.state().count;
         for (voice, &prefix) in VOICE_PREFIXES
             .iter()
             .take(_context.state().voices)
             .enumerate()
         {
-            if (voice_pitch_parameter(voice)..=voice_midi_group_parameter(voice))
+            if (voice_pitch_parameter(segments, voice)
+                ..=voice_midi_group_parameter(segments, voice))
                 .contains(&parameter)
             {
                 let bytes = prefix.to_bytes_with_nul();
@@ -1156,12 +1158,17 @@ impl Plugin for Wavesmith {
     fn midi_message(context: &mut Callback<'_, Audio>, status: u8, data1: u8, data2: u8) {
         sync_parameter_graying(context);
         let p = context.read_parameters();
+        let segments = context.state().count;
         let setting = p.value(MIDI_CHANNEL).unwrap_or(0).clamp(0, 17) as u8;
-        let enabled = enabled_parameters(context.state().voices, setting != 0, &p);
-        let groups = group_parameters(context.state().voices, &p);
+        let enabled = enabled_parameters(segments, context.state().voices, setting != 0, &p);
+        let groups = group_parameters(segments, context.state().voices, &p);
         let available = enabled_groups(&enabled, &groups);
-        let attack = p.value(MIDI_ATTACK).unwrap_or(midi::ATTACK_DEFAULT);
-        let release = p.value(MIDI_RELEASE).unwrap_or(midi::RELEASE_DEFAULT);
+        let attack = p
+            .value(midi_attack_parameter(segments))
+            .unwrap_or(midi::ATTACK_DEFAULT);
+        let release = p
+            .value(midi_release_parameter(segments))
+            .unwrap_or(midi::RELEASE_DEFAULT);
         let processing = context.processing();
         let state = processing.state;
         state.midi.set_envelope(attack, release);
@@ -1190,13 +1197,18 @@ impl Plugin for Wavesmith {
         }
         #[cfg(feature = "profiling")]
         let build_cycles = distingnt_api::api::cpu_cycle_count().wrapping_sub(build_start);
+        let segments = context.state().count;
         let voices = context.state().voices;
         let p = context.read_parameters();
         let note = p.value(PITCH).unwrap_or(48).clamp(0, 127) as f32;
         let fine = p.value(FINE).unwrap_or(0).clamp(-100, 100) as f32 / 1200.0;
         let level_db = p.value(LEVEL).unwrap_or(levels::LEVEL_DEFAULT);
-        let attack_ms = p.value(MIDI_ATTACK).unwrap_or(midi::ATTACK_DEFAULT);
-        let release_ms = p.value(MIDI_RELEASE).unwrap_or(midi::RELEASE_DEFAULT);
+        let attack_ms = p
+            .value(midi_attack_parameter(segments))
+            .unwrap_or(midi::ATTACK_DEFAULT);
+        let release_ms = p
+            .value(midi_release_parameter(segments))
+            .unwrap_or(midi::RELEASE_DEFAULT);
         let midi_setting = p.value(MIDI_CHANNEL).unwrap_or(0).clamp(0, 17) as u8;
         let Some(mut buses) = AudioBuses::new(samples, frames) else {
             return;
@@ -1206,11 +1218,11 @@ impl Plugin for Wavesmith {
         let mut pan_positions = [50; MAX_VOICES];
         if routing.stereo() {
             for (voice, pan) in pan_positions.iter_mut().take(voices).enumerate() {
-                *pan = p.value(voice_pan_parameter(voice)).unwrap_or(50);
+                *pan = p.value(voice_pan_parameter(segments, voice)).unwrap_or(50);
             }
         }
         let replace = p.value(OUTPUT_MODE).unwrap_or(0) != 0;
-        let enabled = enabled_parameters(context.state().voices, midi_setting != 0, &p);
+        let enabled = enabled_parameters(segments, context.state().voices, midi_setting != 0, &p);
         let mut render_voice = [false; MAX_VOICES];
         for ((&on, render), &gain) in enabled
             .iter()
@@ -1221,7 +1233,7 @@ impl Plugin for Wavesmith {
             *render = output_enabled && (on || gain > 0.0);
         }
         let desired_groups = if midi_setting != 0 {
-            group_parameters(context.state().voices, &p)
+            group_parameters(segments, context.state().voices, &p)
         } else {
             [midi::NO_GROUP; MAX_VOICES]
         };
@@ -1249,19 +1261,19 @@ impl Plugin for Wavesmith {
                 }
                 let voice_fine = processing
                     .parameters
-                    .value(voice_fine_parameter(voice))
+                    .value(voice_fine_parameter(segments, voice))
                     .unwrap_or(0)
                     .clamp(-100, 100) as f32
                     / 1200.0;
                 let transpose = processing
                     .parameters
-                    .value(voice_transpose_parameter(voice))
+                    .value(voice_transpose_parameter(segments, voice))
                     .unwrap_or(0)
                     .clamp(-48, 48) as f32
                     / 12.0;
                 let bus = processing
                     .parameters
-                    .value(voice_pitch_parameter(voice))
+                    .value(voice_pitch_parameter(segments, voice))
                     .unwrap_or(1);
                 let cv = buses.read_first(bus);
                 let cv = if cv.is_finite() {
@@ -1346,13 +1358,13 @@ impl Plugin for Wavesmith {
                 tests::MIDI_TUNING_READS.with(|reads| reads.set(reads.get() + 1));
                 let voice_fine = processing
                     .parameters
-                    .value(voice_fine_parameter(voice))
+                    .value(voice_fine_parameter(segments, voice))
                     .unwrap_or(0)
                     .clamp(-100, 100) as f32
                     / 1200.0;
                 let transpose = processing
                     .parameters
-                    .value(voice_transpose_parameter(voice))
+                    .value(voice_transpose_parameter(segments, voice))
                     .unwrap_or(0)
                     .clamp(-48, 48) as f32
                     / 12.0;
@@ -1675,6 +1687,20 @@ impl Plugin for Wavesmith {
         // The waveform editor owns the controls while this view is active.
         true
     }
+    fn serialise_parameters(
+        context: &mut Callback<'_, ParameterPreset>,
+        writer: &mut JsonWriter<'_>,
+    ) {
+        preset::serialise(context, writer);
+    }
+
+    fn deserialise_parameters(
+        context: &mut Callback<'_, ParameterPreset>,
+        reader: &mut JsonReader<'_>,
+    ) -> bool {
+        preset::deserialise(context, reader)
+    }
+
     fn serialise(context: &mut Callback<'_, ReadOnly>, writer: &mut JsonWriter<'_>) {
         let ui = &context.state().ui;
         // Explicit IDs keep the preset schema independent of enum layout.

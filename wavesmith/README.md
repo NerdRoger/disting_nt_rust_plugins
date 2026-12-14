@@ -256,11 +256,11 @@ bus is outside Wavesmith's level control; the combined bus can exceed ±5 V.
 
 ## Changing the specifications
 
-Use the NT's Respecify function to change Voices or Segments. Changing Segments
-preserves stored boundary and curve values; it changes which ones take part in
-the waveform. Reducing Voices removes the trailing voices and their settings;
-newly added voices receive their defaults. After changing either specification,
-check the resulting shape and voice assignments.
+Use the NT's Respecify function to change Voices or Segments. WaveSmith allocates
+controls for the configured voices and segments. Reducing either count removes
+the trailing controls and their settings. Newly added controls start at their
+defaults. After changing either specification, check the resulting shape and
+voice assignments.
 
 Your shape and parameter settings are saved with the NT preset. Remember to save
 the preset after finding a sound you want to keep.
